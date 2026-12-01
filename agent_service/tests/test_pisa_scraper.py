@@ -62,18 +62,39 @@ class TestPisaScraper(unittest.TestCase):
         self.assertEqual(lecture["start_time"], "13:20")
         self.assertEqual(lecture["end_time"], "14:25")
         self.assertEqual(lecture["section_type"], "LECTURE")
+        self.assertEqual(
+            lecture["description"],
+            "Introduction to software development in Python focusing on data abstraction and object-oriented design.",
+        )
         self.assertEqual(lecture["raw_prereqs"], "CSE 20 or BME 160; and MATH 19A or MATH 11A.")
 
         discussion = records[1]
         self.assertEqual(discussion["course_code"], "CSE 30")
         self.assertEqual(discussion["section"], "01A")
         self.assertEqual(discussion["section_type"], "DISCUSSION")
+        self.assertIsNone(discussion["description"])
+        self.assertIsNone(discussion["raw_prereqs"])
         self.assertEqual(discussion["days"], "Tu")
         self.assertEqual(discussion["start_time"], "09:00")
         self.assertEqual(discussion["end_time"], "10:05")
         self.assertEqual(discussion["room"], "Jack Baskin Engr 109")
         self.assertEqual(discussion["instructor"], "Staff")
         self.assertEqual(discussion["meeting_dates"], lecture["meeting_dates"])
+
+    def test_parse_detail_page_missing_description_defaults_to_none(self):
+        html = """
+        <html><body>
+          <h2>ART 10E - 01 3D Foundation</h2>
+          <div class="panel panel-default">
+            <div class="panel-heading"><h2>Enrollment Requirements</h2></div>
+            <div class="panel-body">Enrollment is restricted to art majors during first-pass enrollment.</div>
+          </div>
+        </body></html>
+        """
+        records = parse_pisa_detail_page(html)
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]["description"])
+        self.assertIsNone(records[0]["raw_prereqs"])
 
 
 if __name__ == "__main__":

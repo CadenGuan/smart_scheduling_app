@@ -4,6 +4,7 @@ import unittest
 
 from agent.catalog_dao import (
     bulk_insert_courses,
+    clear_courses,
     execute_safe_query,
     get_course_details,
     get_course_sections,
@@ -43,6 +44,7 @@ class TestCatalogDAO(unittest.TestCase):
             "room": " Classroom Unit 002 ",
             "instructor": " Alfvén, H. ",
             "meeting_dates": " 01/06/27-03/19/27 ",
+            "description": "  Object-oriented programming in Python.  ",
             "raw_prereqs": " CSE 20 or BME 160 ",
             "section_type": " LECTURE ",
             "status": " Open ",
@@ -64,9 +66,60 @@ class TestCatalogDAO(unittest.TestCase):
         self.assertEqual(r["room"], "Classroom Unit 002")
         self.assertEqual(r["instructor"], "Alfvén, H.")
         self.assertEqual(r["meeting_dates"], "01/06/27-03/19/27")
+        self.assertEqual(r["description"], "Object-oriented programming in Python.")
         self.assertEqual(r["raw_prereqs"], "CSE 20 or BME 160")
         self.assertEqual(r["section_type"], "LECTURE")
         self.assertEqual(r["status"], "Open")
+
+    def test_migration_adds_description_and_clear_courses_empties_table(self):
+        import sqlite3
+
+        legacy_db = os.path.join(self.temp_dir.name, "legacy.db")
+        conn = sqlite3.connect(legacy_db)
+        conn.execute(
+            """
+            CREATE TABLE courses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_code TEXT NOT NULL,
+                section TEXT NOT NULL,
+                title TEXT NOT NULL,
+                credits INTEGER,
+                ge TEXT,
+                class_number TEXT,
+                days TEXT,
+                start_time TEXT,
+                end_time TEXT,
+                room TEXT,
+                instructor TEXT,
+                meeting_dates TEXT,
+                raw_prereqs TEXT,
+                section_type TEXT NOT NULL DEFAULT 'LECTURE',
+                status TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        init_db(legacy_db)
+        conn = sqlite3.connect(legacy_db)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(courses)").fetchall()}
+        conn.close()
+        self.assertIn("description", cols)
+
+        insert_course(
+            {
+                "course_code": "CSE 20",
+                "section": "01",
+                "title": "Beginning Python",
+                "description": "Intro to Python.",
+            },
+            db_path=legacy_db,
+        )
+        self.assertEqual(len(get_course_details("CSE 20", db_path=legacy_db)), 1)
+        clear_courses(db_path=legacy_db)
+        self.assertEqual(len(get_course_details("CSE 20", db_path=legacy_db)), 0)
 
     def test_discussion_sections_handling(self):
         courses = [

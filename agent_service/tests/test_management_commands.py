@@ -52,6 +52,17 @@ class TestManagementCommands(unittest.TestCase):
         detail_fixture = os.path.join(FIXTURES_DIR, "pisa_detail.html")
         out = StringIO()
         temp_json = os.path.join(self.temp_dir.name, "exported_courses.json")
+        # Seed stale row first to confirm default replace mode clears old rows
+        init_db(self.db_path)
+        insert_course(
+            {
+                "course_code": "STALE 999",
+                "section": "01",
+                "title": "Old Row",
+            },
+            db_path=self.db_path,
+        )
+
         call_command(
             "ingest_pisa",
             detail_fixture=detail_fixture,
@@ -64,10 +75,17 @@ class TestManagementCommands(unittest.TestCase):
         self.assertIn("Successfully inserted", output_str)
         self.assertTrue(os.path.exists(temp_json))
 
-        # Verify records in SQLite
+        # Verify exported JSON uses description, not raw_prereqs
+        with open(temp_json, "r", encoding="utf-8") as jf:
+            exported = json.load(jf)
+        self.assertEqual(len(exported), 1)
+        self.assertIn("data abstraction", exported[0]["description"])
+        self.assertNotIn("BME 160", exported[0]["description"])
+
+        # Verify records in SQLite replaced stale row
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("SELECT course_code, section, section_type FROM courses")
+        cursor.execute("SELECT course_code, section, section_type, description FROM courses")
         rows = cursor.fetchall()
         conn.close()
 
@@ -75,8 +93,23 @@ class TestManagementCommands(unittest.TestCase):
         self.assertEqual(rows[0][0], "CSE 30")
         self.assertEqual(rows[0][1], "01")
         self.assertEqual(rows[0][2], "LECTURE")
+        self.assertIn("data abstraction", rows[0][3])
         self.assertEqual(rows[1][1], "01A")
         self.assertEqual(rows[1][2], "DISCUSSION")
+        self.assertIsNone(rows[1][3])
+
+        # Verify append=True keeps existing rows
+        call_command(
+            "ingest_pisa",
+            detail_fixture=detail_fixture,
+            db_path=self.db_path,
+            append=True,
+            stdout=StringIO(),
+        )
+        conn = sqlite3.connect(self.db_path)
+        count_after_append = conn.execute("SELECT COUNT(*) FROM courses").fetchone()[0]
+        conn.close()
+        self.assertEqual(count_after_append, 4)
 
     def test_ingest_pisa_results_fixture(self):
         results_fixture = os.path.join(FIXTURES_DIR, "pisa_results.html")

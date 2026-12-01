@@ -618,7 +618,9 @@ def run_mock_agent(
         # 1. Check if a specific course from catalog is being queried (e.g. "CSE 30", "when are the cse 30 sections...", "tell me about cse 101")
         prompt_norm = prompt_lower.replace("-", " ")
         known_codes = sorted(
-            list({c.get("code") for c in catalog if c.get("code")}), key=len, reverse=True
+            [str(code) for code in {c.get("code") for c in catalog if c.get("code")}],
+            key=len,
+            reverse=True,
         )
         queried_course_code = None
         for kcode in known_codes:
@@ -674,7 +676,9 @@ def run_mock_agent(
                 if not queried_course_code:
                     code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", c_txt)
                     if code_match:
-                        queried_course_code = f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                        queried_course_code = (
+                            f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                        )
                 if queried_course_code:
                     break
 
@@ -717,7 +721,7 @@ def run_mock_agent(
                     response = (
                         f"{lead_greeting}Here are the instructors for the **`{queried_course_code}`** lecture sections for **{term}**: 👨‍🏫\n\n"
                         + "\n".join(instructor_lines)
-                        + f"\n\nLet me know if you would like me to add one of these sections or check for time conflicts!"
+                        + "\n\nLet me know if you would like me to add one of these sections or check for time conflicts!"
                     )
                 else:
                     offerings = []

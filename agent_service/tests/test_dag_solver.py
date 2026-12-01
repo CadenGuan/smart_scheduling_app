@@ -193,6 +193,65 @@ class TestDAGSolver(unittest.TestCase):
             if os.path.exists(temp_path):
                 os.remove(temp_path)
 
+    def test_other_node_filtering_and_advising_notes(self):
+        from agent.dag_solver import format_node_requirements, strip_non_course_prereqs
+
+        math19a_tree = {
+            "root_group": {
+                "type": "OR",
+                "options": [
+                    {"type": "COURSE", "course": "MATH 3"},
+                    {"type": "OTHER", "description": "MPE score >= 400"},
+                ],
+            }
+        }
+        mixed_and_tree = {
+            "root_group": {
+                "type": "AND",
+                "courses": [
+                    {"type": "OTHER", "description": "Entry Level Writing"},
+                    {"type": "COURSE", "course": "CSE 20"},
+                    {
+                        "type": "OR",
+                        "options": [{"type": "OTHER", "description": "Instructor permission"}],
+                    },
+                ],
+            }
+        }
+
+        # strip_non_course_prereqs removes OTHER cleanly for course-only solver checks
+        stripped_19a = strip_non_course_prereqs(math19a_tree)
+        self.assertEqual(
+            stripped_19a,
+            {"root_group": {"type": "OR", "options": [{"type": "COURSE", "course": "MATH 3"}]}},
+        )
+        stripped_and = strip_non_course_prereqs(mixed_and_tree)
+        self.assertEqual(
+            stripped_and,
+            {"root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "CSE 20"}]}},
+        )
+
+        # is_eligible treats OTHER conservatively as False
+        self.assertFalse(is_eligible({"type": "OTHER", "description": "MPE >= 400"}, []))
+        self.assertFalse(is_eligible(math19a_tree["root_group"], []))
+        self.assertTrue(is_eligible(math19a_tree["root_group"], ["MATH 3"]))
+
+        # format_node_requirements renders OTHER description
+        self.assertIn(
+            "MPE >= 400", format_node_requirements({"type": "OTHER", "description": "MPE >= 400"})
+        )
+
+        # evaluate_course_eligibility surfaces manual verification notes for OTHER items
+        set_active_dag({"MATH 19A": math19a_tree, "AM 170A": mixed_and_tree})
+        res_19a = evaluate_course_eligibility("MATH 19A", [])
+        self.assertFalse(res_19a["is_eligible"])
+        self.assertEqual(res_19a.get("otherRequirements"), ["MPE score >= 400"])
+        self.assertIn("MPE score >= 400", res_19a["message"])
+
+        res_am = evaluate_course_eligibility("AM 170A", ["CSE 20"])
+        self.assertFalse(res_am["is_eligible"])
+        self.assertIn("Entry Level Writing", res_am.get("otherRequirements", []))
+
 
 if __name__ == "__main__":
     unittest.main()

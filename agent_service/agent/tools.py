@@ -179,7 +179,7 @@ def find_courses(
                             "credits": r.get("credits") or 5,
                             "term": term or "Winter 2027",
                             "ge": r.get("ge"),
-                            "description": r.get("raw_prereqs") or f"{code_val} course offering.",
+                            "description": r.get("description") or f"{code_val} course offering.",
                             "startDate": "2027-01-04",
                             "endDate": "2027-03-19",
                         }
@@ -501,7 +501,8 @@ def get_course_details(course_code: str, section: str = "") -> str:
             f"Days/Time: {r.get('days', 'TBA')} {r.get('start_time', '')}-{r.get('end_time', '')} | "
             f"Term: {term_val} ({calendar_info}) | "
             f"Room: {r.get('room', 'TBA')} | Instructor: {r.get('instructor', 'Staff')} | "
-            f"Prereqs: {r.get('raw_prereqs', 'None')}"
+            f"Description: {r.get('description') or 'None'} | "
+            f"Prereqs: {r.get('raw_prereqs') or 'None'}"
         )
     return "\n".join(details)
 

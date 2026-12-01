@@ -302,19 +302,33 @@ class TestOrtoolsSchedulerAC1(unittest.TestCase):
         self.assertNotIn(("CSE 30", "DISCUSSION"), codes_types)
 
     def test_ortools_scheduler_ac5_prereq_regex_guard_drops_prose(self):
-        """ortools-scheduler: AC5 - parse_prerequisite_text_rules drops non-course prose."""
+        """ortools-scheduler: AC5 - parse_prerequisite_text_rules never emits prose COURSE nodes."""
+        from agent.dag_solver import strip_non_course_prereqs
         from agent.prereq_parser import parse_prerequisite_text_rules
 
         mixed = parse_prerequisite_text_rules(
             "CSE 13S; and by instructor permission. Enrollment is restricted to CS majors."
         )
         courses_mixed = mixed["root_group"]["courses"]
-        self.assertEqual(courses_mixed, [{"type": "COURSE", "course": "CSE 13S"}])
+        self.assertEqual(
+            courses_mixed,
+            [
+                {"type": "COURSE", "course": "CSE 13S"},
+                {"type": "OTHER", "description": "by instructor permission"},
+            ],
+        )
+        self.assertEqual(
+            strip_non_course_prereqs(mixed)["root_group"]["courses"],
+            [{"type": "COURSE", "course": "CSE 13S"}],
+        )
 
         prose_only = parse_prerequisite_text_rules(
             "Data structures and algorithm design: balanced search trees and dynamic programming."
         )
-        self.assertEqual(prose_only["root_group"]["courses"], [])
+        self.assertFalse(
+            any(item.get("type") == "COURSE" for item in prose_only["root_group"]["courses"])
+        )
+        self.assertEqual(strip_non_course_prereqs(prose_only)["root_group"]["courses"], [])
 
     def test_ortools_scheduler_ac5_prereq_eligibility_lab_coreq_and_core_priority(self):
         """ortools-scheduler: AC5 - Enforces prereq eligibility, L-lab coreq, and core priority."""
@@ -433,3 +447,64 @@ class TestOrtoolsSchedulerAC1(unittest.TestCase):
                 history=[],
             )
         self.assertEqual(agent_res["response"].count("`CSE 20`"), 1)
+
+    def test_ortools_scheduler_filters_other_and_supports_multi_letter_suffix(self):
+        """US-1-T-1: solver strips OTHER fulfillers and gates multi-letter suffix prereqs like CHEM 4BL."""
+        catalog = [
+            {
+                "course_code": "AM 170A",
+                "section": "01",
+                "title": "Mathematical Modeling",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:00",
+                "end_time": "11:05",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "BIOC 100A",
+                "section": "01",
+                "title": "Biochemistry",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "13:30",
+                "end_time": "15:05",
+                "section_type": "LECTURE",
+            },
+        ]
+        dag = {
+            "AM 170A": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [
+                        {"type": "OTHER", "description": "Entry Level Writing"},
+                        {"type": "COURSE", "course": "CSE 20"},
+                    ],
+                }
+            },
+            "BIOC 100A": {
+                "root_group": {
+                    "type": "OR",
+                    "options": [
+                        {"type": "COURSE", "course": "CHEM 4BL"},
+                        {"type": "COURSE", "course": "CHEM 3B"},
+                    ],
+                }
+            },
+        }
+
+        # Without CSE 20 or CHEM 4BL -> neither is eligible
+        res_empty = solve_schedule(
+            catalog=catalog, dag=dag, completed_courses=[], preferences={"targetCredits": 10}
+        )
+        self.assertEqual(res_empty["proposedCourses"], [])
+
+        # With CSE 20 and CHEM 4BL -> OTHER is filtered out, multi-letter suffix CHEM 4BL passes
+        res_ok = solve_schedule(
+            catalog=catalog,
+            dag=dag,
+            completed_courses=["CSE 20", "CHEM 4BL"],
+            preferences={"targetCredits": 10},
+        )
+        codes = {c["code"] for c in res_ok["proposedCourses"]}
+        self.assertEqual(codes, {"AM 170A", "BIOC 100A"})

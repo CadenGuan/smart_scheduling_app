@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS courses (
     course_code TEXT NOT NULL,
     section TEXT NOT NULL,
     title TEXT NOT NULL,
+    description TEXT,
     credits INTEGER,
     ge TEXT,
     class_number TEXT,
@@ -51,6 +52,19 @@ def init_db(db_path: Optional[str] = None) -> None:
     try:
         with conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(courses)").fetchall()}
+            if "description" not in cols:
+                conn.execute("ALTER TABLE courses ADD COLUMN description TEXT")
+    finally:
+        conn.close()
+
+
+def clear_courses(db_path: Optional[str] = None) -> None:
+    """Removes all rows from the courses table in a single transaction."""
+    conn = get_db_connection(db_path)
+    try:
+        with conn:
+            conn.execute("DELETE FROM courses")
     finally:
         conn.close()
 
@@ -67,15 +81,16 @@ def insert_course(course: Dict[str, Any], db_path: Optional[str] = None) -> int:
             cursor.execute(
                 """
                 INSERT INTO courses (
-                    course_code, section, title, credits, ge, class_number,
+                    course_code, section, title, description, credits, ge, class_number,
                     days, start_time, end_time, room, instructor,
                     meeting_dates, raw_prereqs, section_type, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sanitize_value(course.get("course_code")),
                     sanitize_value(course.get("section", "01")),
                     sanitize_value(course.get("title", "")),
+                    sanitize_value(course.get("description")),
                     course.get("credits"),
                     sanitize_value(course.get("ge")),
                     sanitize_value(course.get("class_number")),
@@ -106,15 +121,16 @@ def bulk_insert_courses(courses: List[Dict[str, Any]], db_path: Optional[str] = 
                 cursor.execute(
                     """
                     INSERT INTO courses (
-                        course_code, section, title, credits, ge, class_number,
+                        course_code, section, title, description, credits, ge, class_number,
                         days, start_time, end_time, room, instructor,
                         meeting_dates, raw_prereqs, section_type, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         sanitize_value(c.get("course_code")),
                         sanitize_value(c.get("section", "01")),
                         sanitize_value(c.get("title", "")),
+                        sanitize_value(c.get("description")),
                         c.get("credits"),
                         sanitize_value(c.get("ge")),
                         sanitize_value(c.get("class_number")),
