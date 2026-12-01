@@ -80,7 +80,7 @@ def find_courses(
 
         # Filter by query keyword if provided
         if q:
-            q_is_course_code = bool(re.match(r"^[a-zA-Z]{2,5}\s*\d{1,3}[a-zA-Z]?$", q))
+            q_is_course_code = bool(re.match(r"^[a-zA-Z]{2,5}\s*\d{1,3}[a-zA-Z]*$", q))
             if q_is_course_code:
                 q_code_norm = re.sub(r"\s+", "", q).lower()
                 course_code_norm = re.sub(r"\s+", "", str(course.get("code") or "")).lower()
@@ -130,6 +130,61 @@ def find_courses(
             course_copy.setdefault("startDate", "2027-01-04")
             course_copy.setdefault("endDate", "2027-03-19")
         results.append(course_copy)
+
+    if not results and q:
+        from .catalog_dao import get_course_details as dao_get_details
+
+        try:
+            db_rows = dao_get_details(course_code=q)
+            day_map = {
+                "M": "Monday",
+                "Tu": "Tuesday",
+                "W": "Wednesday",
+                "Th": "Thursday",
+                "F": "Friday",
+                "Sa": "Saturday",
+                "Su": "Sunday",
+            }
+            for r in db_rows:
+                if r.get("section_type") == "LECTURE":
+                    code_val = r.get("course_code") or q.upper()
+                    sec_val = r.get("section") or "01"
+                    days_raw = r.get("days") or ""
+                    days_tokens = [d.strip() for d in days_raw.split(",") if d.strip()]
+                    full_days = [day_map.get(d, d) for d in days_tokens if day_map.get(d, d)]
+                    num_match = re.search(r"\d+", code_val)
+                    num = int(num_match.group(0)) if num_match else 100
+                    lvl = "LOWER" if num < 100 else ("UPPER" if num < 200 else "CAPSTONE")
+                    dept_val = code_val.split()[0] if code_val else "OTHER"
+                    cid = f"{code_val.lower().replace(' ', '-')}-{sec_val}"
+                    title_val = r.get("title") or code_val
+                    disp_title = (
+                        title_val if title_val.startswith(code_val) else f"{code_val}: {title_val}"
+                    )
+                    results.append(
+                        {
+                            "id": cid,
+                            "code": code_val,
+                            "title": disp_title,
+                            "department": dept_val,
+                            "level": lvl,
+                            "type": "MAJOR",
+                            "instructor": r.get("instructor") or "Staff",
+                            "location": r.get("room") or "TBA",
+                            "days": full_days,
+                            "startTime": r.get("start_time") or "10:00",
+                            "endTime": r.get("end_time") or "11:05",
+                            "color": "#00B4DB",
+                            "credits": r.get("credits") or 5,
+                            "term": term or "Winter 2027",
+                            "ge": r.get("ge"),
+                            "description": r.get("raw_prereqs") or f"{code_val} course offering.",
+                            "startDate": "2027-01-04",
+                            "endDate": "2027-03-19",
+                        }
+                    )
+        except Exception:
+            pass
 
     return results
 

@@ -267,7 +267,7 @@ def run_mock_agent(
         or "how to take" in prompt_lower
         or "unlock" in prompt_lower
     ):
-        found_code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]?)\b", prompt)
+        found_code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", prompt)
         if found_code_match:
             dept = found_code_match.group(1).upper()
             num = found_code_match.group(2).upper()
@@ -556,6 +556,12 @@ def run_mock_agent(
         or "major" in prompt_lower
         or "schedule" in prompt_lower
         or "section" in prompt_lower
+        or "instructor" in prompt_lower
+        or "instructors" in prompt_lower
+        or "professor" in prompt_lower
+        or "professors" in prompt_lower
+        or "who teaches" in prompt_lower
+        or "who is teaching" in prompt_lower
         or "list all" in prompt_lower
         or "show all" in prompt_lower
         or "all of them" in prompt_lower
@@ -603,6 +609,54 @@ def run_mock_agent(
                 queried_course_code = kcode
                 break
 
+        if not queried_course_code:
+            code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", prompt)
+            if code_match:
+                candidate_code = f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                queried_course_code = candidate_code
+
+        is_list_all_query = any(
+            phrase in prompt_lower
+            for phrase in [
+                "list all",
+                "show all",
+                "available courses",
+                "all available",
+                "all courses",
+                "all classes",
+                "what courses are available",
+                "what is available",
+                "courses offered",
+                "courses available",
+                "list courses",
+                "browse catalog",
+                "browse courses",
+                "see all courses",
+                "view all courses",
+                "all of them",
+                "list them",
+                "show them",
+                "all offerings",
+                "list all of them",
+                "show all of them",
+            ]
+        )
+
+        if not queried_course_code and not is_list_all_query and history:
+            for h in reversed(history[-4:]):
+                c_txt = h.get("content", "")
+                for kcode in known_codes:
+                    kcode_lower = kcode.lower()
+                    if re.search(r"\b" + re.escape(kcode_lower) + r"\b", c_txt.lower()):
+                        queried_course_code = kcode
+                        break
+                if not queried_course_code:
+                    code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", c_txt)
+                    if code_match:
+                        queried_course_code = f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                if queried_course_code:
+                    break
+
         lead_greeting = f"Hello {name}! 🐌 " if is_greeting_word else ""
 
         if queried_course_code:
@@ -616,22 +670,51 @@ def run_mock_agent(
                         "output": [c["id"] for c in proposed_courses],
                     }
                 )
-                offerings = []
-                for c in proposed_courses:
-                    days_str = ", ".join(c.get("days", []))
-                    sec_val = c.get("section")
-                    if not sec_val:
-                        cid = c.get("id", "")
-                        sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
-                    offerings.append(
-                        f"- **`{c.get('code')}` - Section {sec_val} ({c.get('title')})**: {days_str} {c.get('startTime')}-{c.get('endTime')} ({c.get('credits')} credits) in {c.get('location')} (Instructor: {c.get('instructor')})"
-                    )
-                response = (
-                    f"{lead_greeting}Here are the active **`{queried_course_code}`** sections available for **{term}**: 📚\n\n"
-                    f"### Matching Course Offerings:\n"
-                    + "\n".join(offerings)
-                    + "\n\nLet me know if you would like me to add one of these sections to your schedule!"
+                is_instructor_query = any(
+                    w in prompt_lower
+                    for w in [
+                        "instructor",
+                        "instructors",
+                        "who teaches",
+                        "who is teaching",
+                        "professor",
+                        "professors",
+                        "faculty",
+                    ]
                 )
+                if is_instructor_query:
+                    instructor_lines = []
+                    for c in proposed_courses:
+                        sec_val = c.get("section")
+                        if not sec_val:
+                            cid = c.get("id", "")
+                            sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
+                        days_str = ", ".join(c.get("days", []))
+                        instructor_lines.append(
+                            f"- **Section {sec_val}** ({days_str} {c.get('startTime')} – {c.get('endTime')}): **{c.get('instructor', 'Staff')}**"
+                        )
+                    response = (
+                        f"{lead_greeting}Here are the instructors for the **`{queried_course_code}`** lecture sections for **{term}**: 👨‍🏫\n\n"
+                        + "\n".join(instructor_lines)
+                        + f"\n\nLet me know if you would like me to add one of these sections or check for time conflicts!"
+                    )
+                else:
+                    offerings = []
+                    for c in proposed_courses:
+                        days_str = ", ".join(c.get("days", []))
+                        sec_val = c.get("section")
+                        if not sec_val:
+                            cid = c.get("id", "")
+                            sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
+                        offerings.append(
+                            f"- **`{c.get('code')}` - Section {sec_val} ({c.get('title')})**: {days_str} {c.get('startTime')}-{c.get('endTime')} ({c.get('credits')} credits) in {c.get('location')} (Instructor: {c.get('instructor')})"
+                        )
+                    response = (
+                        f"{lead_greeting}Here are the active **`{queried_course_code}`** sections available for **{term}**: 📚\n\n"
+                        f"### Matching Course Offerings:\n"
+                        + "\n".join(offerings)
+                        + "\n\nLet me know if you would like me to add one of these sections to your schedule!"
+                    )
             else:
                 matches_all_terms = find_courses(query=queried_course_code, term="")
                 tool_calls_simulated.append(
@@ -676,33 +759,6 @@ def run_mock_agent(
                         f"Would you like to browse available courses in {term} instead?"
                     )
         else:
-            is_list_all_query = any(
-                phrase in prompt_lower
-                for phrase in [
-                    "list all",
-                    "show all",
-                    "available courses",
-                    "all available",
-                    "all courses",
-                    "all classes",
-                    "what courses are available",
-                    "what is available",
-                    "courses offered",
-                    "courses available",
-                    "list courses",
-                    "browse catalog",
-                    "browse courses",
-                    "see all courses",
-                    "view all courses",
-                    "all of them",
-                    "list them",
-                    "show them",
-                    "all offerings",
-                    "list all of them",
-                    "show all of them",
-                ]
-            )
-
             queried_dept = None
             for d in [
                 "CSE",

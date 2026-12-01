@@ -27,17 +27,17 @@ router.post(
     const userMessageId = uuidv4();
     const userCreatedAt = new Date().toISOString();
 
-    // 1. Persist user message
+    // 1. Assemble prior context & sliding window
+    const context = ContextService.assembleContext(userId);
+    const sessionToken = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+
+    // 2. Persist user message
     conversationQueries.insertMessage({
       message_id: userMessageId,
       user_id: userId,
       sender: 'USER',
       content: prompt,
     });
-
-    // 2. Assemble context & sliding window
-    const context = ContextService.assembleContext(userId);
-    const sessionToken = req.headers.authorization?.replace(/^Bearer\s+/i, '');
 
     // 3. Query Django Agent Service
     const agentResult = await AgentService.queryAgent(prompt, context, sessionToken);
@@ -199,7 +199,8 @@ router.get(
   requireAuth,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.userId;
-    const rows = conversationQueries.getRecentMessages(userId, 50);
+    const limit = req.query.limit ? Math.min(Number(req.query.limit), 500) : 100;
+    const rows = conversationQueries.getRecentMessages(userId, limit);
 
     const messages = rows.map((row) => ({
       messageId: row.message_id,
