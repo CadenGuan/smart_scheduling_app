@@ -22,11 +22,6 @@ build/
 # Local databases and logs
 *.log
 npm-debug.log*
-*.db
-*.db-wal
-*.db-shm
-data/*
-!data/courses.json
 server/data/
 
 # Environment variables
