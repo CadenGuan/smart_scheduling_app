@@ -48,6 +48,7 @@ def process_agent_query(request: HttpRequest) -> JsonResponse:
             session_token = auth_header[7:].strip()
 
     node_api_url = data.get("nodeApiUrl")
+    pending_interrupt = data.get("pendingInterrupt")
 
     try:
         result = run_agent(
@@ -59,11 +60,15 @@ def process_agent_query(request: HttpRequest) -> JsonResponse:
             use_mock_override=use_mock,
             session_token=session_token,
             node_api_url=node_api_url,
+            pending_interrupt=pending_interrupt,
         )
         if not isinstance(result, dict):
             result = {"response": str(result), "proposedCourses": [], "toolCalls": []}
         result.setdefault("proposedCourses", [])
         result.setdefault("toolCalls", [])
+        if not isinstance(result.get("metadata"), dict):
+            result["metadata"] = {}
+        result["metadata"].setdefault("pendingInterrupt", None)
         return JsonResponse({"success": True, "data": result}, status=200)
     except Exception as e:
         return JsonResponse(

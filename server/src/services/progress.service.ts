@@ -37,19 +37,38 @@ export class ProgressService {
     // If profile fields are present in draft answers, sync them to users table
     const answers = payload.draftAnswers;
     if (answers) {
+      const hasGeUpdate = Boolean(answers.geSource || answers.geCategoriesCompleted);
+      const remainingGes = hasGeUpdate
+        ? computeRemainingGEs(answers.geCategoriesCompleted ?? [])
+        : null;
+
+      let updatedPreferencesStr: string | undefined;
+      if (remainingGes && remainingGes.length === 0) {
+        const existingUser = userQueries.findUserById(userId);
+        let parsedPrefs: Record<string, any> = {};
+        if (existingUser?.preferences) {
+          try {
+            parsedPrefs = JSON.parse(existingUser.preferences);
+          } catch {
+            parsedPrefs = {};
+          }
+        }
+        updatedPreferencesStr = JSON.stringify({ ...parsedPrefs, desiredGeCount: 0 });
+      }
+
       userQueries.updateUserProfile(userId, {
         standing: answers.standing,
         major: answers.major,
         minor: answers.minor,
         intended_major: answers.intendedMajor,
-        ge_status:
-          answers.geSource || answers.geCategoriesCompleted
-            ? JSON.stringify({
-                source: answers.geSource ?? 'UCSC',
-                completed: answers.geCategoriesCompleted ?? [],
-                remaining: computeRemainingGEs(answers.geCategoriesCompleted ?? []),
-              })
-            : undefined,
+        ge_status: hasGeUpdate
+          ? JSON.stringify({
+              source: answers.geSource ?? 'UCSC',
+              completed: answers.geCategoriesCompleted ?? [],
+              remaining: remainingGes,
+            })
+          : undefined,
+        preferences: updatedPreferencesStr,
         major_requirements_taken: answers.majorRequirementsTaken
           ? JSON.stringify(answers.majorRequirementsTaken)
           : undefined,

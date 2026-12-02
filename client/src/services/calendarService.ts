@@ -119,4 +119,21 @@ export class CalendarService {
     const qs = term ? `?term=${encodeURIComponent(term)}` : '';
     await apiClient.delete(`/api/calendar/events${qs}`);
   }
+
+  /**
+   * Fetches distinct catalog LECTURE courses grouped by department code.
+   */
+  static async getCatalogCourses(): Promise<{
+    departments: string[];
+    coursesByDepartment: Record<string, Array<{ code: string; number: string; title: string }>>;
+  }> {
+    const res = await apiClient.get<{
+      success: boolean;
+      data: {
+        departments: string[];
+        coursesByDepartment: Record<string, Array<{ code: string; number: string; title: string }>>;
+      };
+    }>('/api/calendar/catalog-courses');
+    return res.data;
+  }
 }

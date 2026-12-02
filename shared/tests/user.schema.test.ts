@@ -94,6 +94,23 @@ describe('User Schema Architectural Contract Tests [TESTING_GOLDEN_RULES.md Laye
       expect(parsed.earliestStartTime).toBeUndefined();
       expect(parsed.latestEndTime).toBeUndefined();
       expect(parsed.maxBackToBackHours).toBeUndefined();
+      expect(parsed.desiredGeCount).toBe(1);
+      expect(parsed.preferredTimeGapMinutes).toBeUndefined();
+    });
+
+    it('enforces desiredGeCount bounds (0..3) and preferredTimeGapMinutes bounds (0..120)', () => {
+      expect(UserPreferencesSchema.safeParse({ desiredGeCount: 0 }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ desiredGeCount: 3 }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ desiredGeCount: -1 }).success).toBe(false);
+      expect(UserPreferencesSchema.safeParse({ desiredGeCount: 4 }).success).toBe(false);
+      expect(UserPreferencesSchema.safeParse({ desiredGeCount: 1.5 }).success).toBe(false);
+
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: 0 }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: 60 }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: 120 }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: null }).success).toBe(true);
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: -1 }).success).toBe(false);
+      expect(UserPreferencesSchema.safeParse({ preferredTimeGapMinutes: 121 }).success).toBe(false);
     });
 
     it('enforces targetCredits bounds between 5 and 25', () => {

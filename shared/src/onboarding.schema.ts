@@ -105,6 +105,8 @@ export const OnboardingQuestionnaireSchema = z.object({
   preferredFreeDays: z.array(DayEnum).default([]),
   scheduledBreaks: z.array(TimeWindowSchema).default([]),
   maxBackToBackHours: z.number().min(1).max(8).optional(),
+  desiredGeCount: z.number().int().min(0).max(3).default(1),
+  preferredTimeGapMinutes: z.number().int().min(0).max(120).nullable().optional(),
 });
 export type OnboardingQuestionnaire = z.infer<typeof OnboardingQuestionnaireSchema>;
 
