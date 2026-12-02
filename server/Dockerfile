@@ -1,9 +1,9 @@
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
 # Copy root workspace manifests
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY shared/package.json shared/
 COPY server/package.json server/
 COPY client/package.json client/
@@ -18,8 +18,11 @@ COPY server/ server/
 # Build shared and server
 RUN npm run build --workspace=shared && npm run build --workspace=server
 
+# tsc does not copy non-TS files; database.ts loads schema.sql from dist/db
+RUN cp server/src/db/schema.sql server/dist/db/schema.sql
+
 # Production image
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 

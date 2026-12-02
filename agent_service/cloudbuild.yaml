@@ -4,6 +4,8 @@
 #
 #   gcloud builds submit --config agent_service/cloudbuild.yaml \
 #     --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT_ID/REPO/agent-service .
+#
+# Note: omit --region; for the UCSC GCP project only the global build region works.
 steps:
   - name: gcr.io/cloud-builders/docker
     args: ["build", "-t", "$_IMAGE", "-f", "agent_service/Dockerfile", "."]
