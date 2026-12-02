@@ -11,19 +11,7 @@
     "server": {
       "root": "server",
       "framework": "express",
-      "buildCommand": "cd .. && npm run build --workspace=shared",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "agent_service",
-          "format": "url",
-          "env": "DJANGO_AGENT_URL"
-        }
-      ]
-    },
-    "agent_service": {
-      "root": "agent_service",
-      "framework": "django"
+      "buildCommand": "cd .. && npm run build --workspace=shared"
     }
   },
   "rewrites": [
