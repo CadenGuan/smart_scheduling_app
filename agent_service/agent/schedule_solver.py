@@ -8,9 +8,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from ortools.sat.python import cp_model
 
 from .catalog_dao import DEFAULT_DB_PATH
-from .dag_solver import build_ucsc_cs_dag, is_eligible, load_course_dag
+from .dag_solver import (
+    build_ucsc_cs_dag,
+    is_eligible,
+    load_course_dag,
+    strip_non_course_prereqs,
+)
 
-_COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\s+\d+[A-Z]?$")
+_COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\s+\d+[A-Z]*$")
 _LAB_CODE_RE = re.compile(r"^([A-Z]{2,5}\s+\d+)L$")
 
 _DAY_MAP: Dict[str, str] = {
@@ -140,38 +145,18 @@ def _to_calendar_event(sec: Dict[str, Any], term: str) -> Dict[str, Any]:
     }
 
 
-def _sanitize_dag_node(node: Any) -> Any:
-    """Strips non-course-code prose nodes from a prerequisite logic tree."""
-    if isinstance(node, str):
-        s = node.strip().upper()
-        return s if _COURSE_CODE_RE.match(s) else None
-    if isinstance(node, dict):
-        t = str(node.get("type", "")).upper()
-        if t == "COURSE":
-            c = str(node.get("course", "")).strip().upper()
-            return {"type": "COURSE", "course": c} if _COURSE_CODE_RE.match(c) else None
-        if t == "AND":
-            cleaned = [x for x in (_sanitize_dag_node(i) for i in node.get("courses", [])) if x]
-            return {"type": "AND", "courses": cleaned}
-        if t == "OR":
-            cleaned = [x for x in (_sanitize_dag_node(i) for i in node.get("options", [])) if x]
-            return {"type": "OR", "options": cleaned} if cleaned else None
-        if "root_group" in node:
-            return {"root_group": _sanitize_dag_node(node["root_group"])}
-    return node
-
-
 def _extract_prereq_codes(node: Any) -> set[str]:
+    clean_node = strip_non_course_prereqs(node)
     codes: set[str] = set()
-    if isinstance(node, str) and _COURSE_CODE_RE.match(node.strip().upper()):
-        codes.add(node.strip().upper())
-    elif isinstance(node, dict):
-        if "course" in node:
-            c = str(node["course"]).strip().upper()
+    if isinstance(clean_node, str) and _COURSE_CODE_RE.match(clean_node.strip().upper()):
+        codes.add(clean_node.strip().upper())
+    elif isinstance(clean_node, dict):
+        if "course" in clean_node:
+            c = str(clean_node["course"]).strip().upper()
             if _COURSE_CODE_RE.match(c):
                 codes.add(c)
         for key in ("courses", "options", "root_group"):
-            val = node.get(key)
+            val = clean_node.get(key)
             if isinstance(val, list):
                 for item in val:
                     codes.update(_extract_prereq_codes(item))
@@ -210,7 +195,7 @@ def _is_course_eligible_for_solver(
         return False
     entry = dag.get(code)
     if entry is not None:
-        sanitized = _sanitize_dag_node(entry)
+        sanitized = strip_non_course_prereqs(entry)
         root = sanitized.get("root_group", sanitized) if isinstance(sanitized, dict) else sanitized
         if _extract_prereq_codes(root):
             return is_eligible(root, completed_set)

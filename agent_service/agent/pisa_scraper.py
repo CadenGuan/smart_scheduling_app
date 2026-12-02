@@ -50,8 +50,8 @@ def parse_pisa_results_page(html: str, base_url: str = BASE_PISA_URL) -> List[Di
     seen_urls = set()
 
     for a in detail_links:
-        href = a["href"].strip()
-        raw_id = a.get("id", "")
+        href = str(a.get("href") or "").strip()
+        raw_id = str(a.get("id") or "")
         class_number = raw_id.split("_")[-1] if "_" in raw_id else ""
         detail_url = urljoin(base_url, href)
 
@@ -113,6 +113,21 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
         elif "status" in dt_text:
             status_text = dd_text.strip()
 
+    # Description
+    description_text: Optional[str] = None
+    desc_panel = soup.find(
+        lambda el: (
+            el.name in ("h2", "h3") and bool(re.search(r"^\s*Description\s*$", el.get_text(), re.I))
+        )
+    )
+    if desc_panel:
+        parent_panel = desc_panel.find_parent("div", class_="panel")
+        if parent_panel:
+            body = parent_panel.find("div", class_="panel-body")
+            if body:
+                raw_desc = body.get_text(separator=" ", strip=True)
+                description_text = raw_desc.strip() if raw_desc else None
+
     # Enrollment Requirements (prerequisites)
     prereqs: Optional[str] = None
     req_panel = soup.find("h2", string=re.compile(r"Enrollment Requirements", re.I))
@@ -122,11 +137,11 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
             body = parent_panel.find("div", class_="panel-body")
             if body:
                 req_text = body.get_text(separator=" ", strip=True)
-                if "Enrollment restricted to" in req_text:
-                    prereq_text = req_text.split("Enrollment restricted to")[0]
-                else:
-                    prereq_text = req_text
-                prereqs = prereq_text.replace("Prerequisite(s):", "").strip()
+                prereq_text = re.split(
+                    r"Enrollment\s+(?:is\s+)?restricted\s+to", req_text, maxsplit=1, flags=re.I
+                )[0]
+                cleaned_prereq = prereq_text.replace("Prerequisite(s):", "").strip()
+                prereqs = cleaned_prereq if cleaned_prereq else None
 
     # Meeting Information
     days_str = None
@@ -162,6 +177,7 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
         "course_code": course_code.strip(),
         "section": section.strip(),
         "title": clean_title.strip(),
+        "description": description_text,
         "credits": credits_val,
         "ge": ge_code.strip() if ge_code else None,
         "class_number": class_number.strip() if class_number else None,
@@ -208,6 +224,7 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
                             "course_code": course_code.strip(),
                             "section": sec_num.strip(),
                             "title": clean_title.strip(),
+                            "description": None,
                             "credits": None,
                             "ge": None,
                             "class_number": None,
@@ -225,18 +242,20 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
             else:
                 striped_rows = parent_panel.find_all("div", class_=re.compile(r"row-striped", re.I))
                 for sr in striped_rows:
-                    cols = [
+                    sr_cols: List[str] = [
                         c.get_text(strip=True)
                         for c in sr.find_all("div", class_=re.compile(r"col-", re.I))
                     ]
-                    if len(cols) >= 3:
-                        tokens = cols[0].split()
+                    if len(sr_cols) >= 3:
+                        tokens = sr_cols[0].split()
                         sec_num = tokens[-1] if tokens else "01A"
                         cl_num = tokens[0].replace("#", "").strip() if tokens else None
-                        time_raw = cols[1] if len(cols) > 1 else ""
-                        disc_instructor = cols[2] if len(cols) > 2 else "Staff"
-                        disc_room = cols[3].replace("Loc:", "").strip() if len(cols) > 3 else "TBA"
-                        disc_status = cols[6] if len(cols) > 6 else "Open"
+                        time_raw = sr_cols[1] if len(sr_cols) > 1 else ""
+                        disc_instructor = sr_cols[2] if len(sr_cols) > 2 else "Staff"
+                        disc_room = (
+                            sr_cols[3].replace("Loc:", "").strip() if len(sr_cols) > 3 else "TBA"
+                        )
+                        disc_status = sr_cols[6] if len(sr_cols) > 6 else "Open"
 
                         parsed_disc_time = parse_time(time_raw)
                         disc_days = ",".join(parsed_disc_time["days"]) if parsed_disc_time else None
@@ -247,6 +266,7 @@ def parse_pisa_detail_page(html: str) -> List[Dict[str, Any]]:
                             "course_code": course_code.strip(),
                             "section": sec_num.strip(),
                             "title": clean_title.strip(),
+                            "description": None,
                             "credits": None,
                             "ge": None,
                             "class_number": cl_num,
