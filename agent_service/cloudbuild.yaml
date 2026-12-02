@@ -1,0 +1,12 @@
+# Builds the Django agent image for Google Cloud Run.
+# The Dockerfile copies paths like agent_service/..., so the build context
+# must be the repo root. Run from the repo root:
+#
+#   gcloud builds submit --config agent_service/cloudbuild.yaml \
+#     --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT_ID/REPO/agent-service .
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "$_IMAGE", "-f", "agent_service/Dockerfile", "."]
+images: ["$_IMAGE"]
+# Installing PyTorch (via sentence-transformers) can exceed the 10 min default.
+timeout: 1800s
