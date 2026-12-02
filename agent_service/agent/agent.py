@@ -345,29 +345,13 @@ def run_agent(
         llm = ChatGoogleGenerativeAI(
             model=model_name,
             google_api_key=api_key,
-            max_retries=3,
-            timeout=60,
+            temperature=0.4,
         )
         llm_with_tools = llm.bind_tools(tools)
 
-        def _invoke_resilient(runnable: Any, msgs: List[Any]) -> Any:
-            last_err: Optional[Exception] = None
-            for attempt in range(3):
-                try:
-                    return runnable.invoke(msgs)
-                except Exception as exc:
-                    last_err = exc
-                    msg_l = str(exc).lower()
-                    if attempt < 2 and (
-                        "disconnected" in msg_l or "connection" in msg_l or "timeout" in msg_l
-                    ):
-                        continue
-                    raise
-            if last_err is not None:
-                raise last_err
-            raise RuntimeError("LLM invocation failed")
-
-        system_prompt = build_system_prompt(student, preferences, schedule)
+        system_prompt = build_system_prompt(
+            student, preferences, schedule, pending_interrupt=pending_interrupt
+        )
         messages: List[Any] = [SystemMessage(content=system_prompt)]
 
         # Add historical conversation turns
@@ -384,12 +368,12 @@ def run_agent(
 
         current_messages: List[Any] = list(messages)
         tool_calls_executed = []
-        max_tool_hops = 3
+        max_tool_hops = 5
         hop = 0
         ai_msg = None
 
         while hop < max_tool_hops:
-            ai_msg = _invoke_resilient(llm_with_tools, current_messages)
+            ai_msg = llm_with_tools.invoke(current_messages)
             current_messages.append(ai_msg)
 
             tool_calls = getattr(ai_msg, "tool_calls", None)
@@ -442,7 +426,7 @@ def run_agent(
                     content="Please provide your final direct, conversational answer to the student based on the information retrieved above."
                 )
             )
-            final_turn = _invoke_resilient(llm, current_messages)
+            final_turn = llm.invoke(current_messages)
             final_content = getattr(final_turn, "content", "")
             if isinstance(final_content, list):
                 content_text = "\n".join(
@@ -461,10 +445,12 @@ def run_agent(
         proposed_courses: List[Dict[str, Any]] = []
         course_ids_seen = set()
         used_solver = False
+        infeasible_reasons: List[str] = []
 
-        # 0. Collect directly from solve_schedule_tool if the solver ran
+        # 0. Collect authoritatively from solve_schedule_tool if executed
         for tool_exec in tool_calls_executed:
             if tool_exec.get("tool") == "solve_schedule_tool":
+                used_solver = True
                 output_val = tool_exec.get("output")
                 parsed_solver = None
                 if isinstance(output_val, str):
@@ -474,18 +460,32 @@ def run_agent(
                         parsed_solver = None
                 elif isinstance(output_val, dict):
                     parsed_solver = output_val
+                if isinstance(parsed_solver, dict):
+                    if parsed_solver.get("status") == "INFEASIBLE":
+                        reason = parsed_solver.get("reason")
+                        if reason:
+                            infeasible_reasons.append(str(reason))
+                    else:
+                        for c in parsed_solver.get("proposedCourses", []):
+                            if isinstance(c, dict) and "id" in c and c["id"] not in course_ids_seen:
+                                course_ids_seen.add(c["id"])
+                                proposed_courses.append(dict(c))
 
-                if isinstance(parsed_solver, dict) and isinstance(
-                    parsed_solver.get("proposedCourses"), list
-                ):
-                    used_solver = True
-                    for c in parsed_solver["proposedCourses"]:
-                        if isinstance(c, dict) and "id" in c and c["id"] not in course_ids_seen:
-                            course_ids_seen.add(c["id"])
-                            proposed_courses.append(dict(c))
+        # Prevent LLM from claiming success when solve_schedule_tool returned INFEASIBLE,
+        # while preserving honest diagnostic explanations (e.g. missing prereqs/constraints).
+        succeeded_mutation = any(
+            tc.get("tool") in ("create_class_event", "delete_class_event")
+            and str(tc.get("output", "")).startswith("Successfully")
+            for tc in tool_calls_executed
+        )
+        if used_solver and not proposed_courses and infeasible_reasons and not succeeded_mutation:
+            content_text = _sanitize_infeasible_response(content_text, infeasible_reasons)
 
-        # 1. Collect from executed search_course_catalog tool calls (when solver did not run)
+        # 1. Collect from executed search_course_catalog tool calls (only when solver did not run)
         if not used_solver:
+            used_catalog_search = any(
+                tc.get("tool") == "search_course_catalog" for tc in tool_calls_executed
+            )
             for tool_exec in tool_calls_executed:
                 if tool_exec.get("tool") == "search_course_catalog":
                     output_val = tool_exec.get("output")
@@ -505,34 +505,38 @@ def run_agent(
                                 course_ids_seen.add(c["id"])
                                 proposed_courses.append(dict(c))
 
-            # 2. Collect any courses mentioned by code or id in agent output or user prompt
-            catalog = get_course_catalog()
-            combined_text = (str(content_text) + " " + prompt).lower()
-            for cat_course in catalog:
-                code_lower = (cat_course.get("code") or "").lower()
-                id_lower = (cat_course.get("id") or "").lower()
-                if cat_course["id"] not in course_ids_seen:
-                    if (
-                        code_lower
-                        and re.search(r"\b" + re.escape(code_lower) + r"\b", combined_text)
-                    ) or (id_lower and id_lower in combined_text):
-                        course_ids_seen.add(cat_course["id"])
-                        proposed_courses.append(dict(cat_course))
+            # 2. Only scan prose for mock-catalog fallback when search_course_catalog was invoked
+            # (never overwrite the user's saved calendar during plain Q&A/greetings like "hi").
+            if used_catalog_search:
+                catalog = get_course_catalog()
+                combined_text = (str(content_text) + " " + prompt).lower()
+                for cat_course in catalog:
+                    code_lower = (cat_course.get("code") or "").lower()
+                    id_lower = (cat_course.get("id") or "").lower()
+                    if cat_course["id"] not in course_ids_seen:
+                        if (
+                            code_lower
+                            and re.search(r"\b" + re.escape(code_lower) + r"\b", combined_text)
+                        ) or (id_lower and id_lower in combined_text):
+                            course_ids_seen.add(cat_course["id"])
+                            proposed_courses.append(dict(cat_course))
 
-        # 3. Detect and set pinned status based on explicit user requests
-        for candidate in proposed_courses:
-            candidate["pinned"] = is_course_requested_or_pinned(prompt, candidate)
+            # 3. Detect and set pinned status based on explicit user requests
+            for candidate in proposed_courses:
+                candidate["pinned"] = is_course_requested_or_pinned(prompt, candidate)
 
-        # Prioritize pinned courses and directly recommended courses
-        def get_priority(c: Dict[str, Any]) -> int:
-            if c.get("pinned"):
-                return 0
-            code_l = (c.get("code") or "").lower()
-            if code_l and re.search(r"\b" + re.escape(code_l) + r"\b", str(content_text).lower()):
-                return 1
-            return 2
+            # Prioritize pinned courses and directly recommended courses
+            def get_priority(c: Dict[str, Any]) -> int:
+                if c.get("pinned"):
+                    return 0
+                code_l = (c.get("code") or "").lower()
+                if code_l and re.search(
+                    r"\b" + re.escape(code_l) + r"\b", str(content_text).lower()
+                ):
+                    return 1
+                return 2
 
-        proposed_courses.sort(key=get_priority)
+            proposed_courses.sort(key=get_priority)
 
         return {
             "response": str(content_text),
