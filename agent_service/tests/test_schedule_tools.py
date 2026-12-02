@@ -92,14 +92,16 @@ class TestScheduleTools(unittest.TestCase):
         free_time_res = find_free_time.invoke({"duration_minutes": 60})
         self.assertIsInstance(free_time_res, str)
 
-        # Verify Google MCP write operations are strictly forbidden from inspection tools
+        # Verify manual schedule CRUD and Google MCP write operations are forbidden from LLM tools
         tool_names = [t.name for t in get_inspection_tools()]
-        self.assertIn("create_class_event", tool_names)
-        self.assertIn("delete_class_event", tool_names)
+        self.assertIn("update_preferences", tool_names)
+        self.assertIn("solve_schedule_tool", tool_names)
         self.assertIn("list_google_events", tool_names)
         self.assertIn("find_free_time", tool_names)
 
-        # Prohibited write tools MUST NOT exist in tool registry
+        # Prohibited manual CRUD and Google Calendar write tools MUST NOT exist in tool registry
+        self.assertNotIn("create_class_event", tool_names)
+        self.assertNotIn("delete_class_event", tool_names)
         self.assertNotIn("create_event", tool_names)
         self.assertNotIn("update_event", tool_names)
         self.assertNotIn("delete_event", tool_names)

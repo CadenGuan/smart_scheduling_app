@@ -18,6 +18,22 @@ export const TimeStringSchema = z
   .transform((val) => (val === '' || val === null ? undefined : val))
   .optional();
 
+const CourseCodeListSchema = z
+  .array(z.string().trim().min(1))
+  .transform((items) => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const normalized = item.trim().replace(/\s+/g, ' ').toUpperCase();
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    }
+    return out;
+  })
+  .optional();
+
 export const UserPreferencesSchema = z
   .object({
     targetTerm: TargetTermEnum.default('Winter 2027'),
@@ -28,6 +44,9 @@ export const UserPreferencesSchema = z
     maxBackToBackHours: z.number().min(1).max(8).optional(),
     desiredGeCount: z.number().int().min(0).max(3).default(1),
     preferredTimeGapMinutes: z.number().int().min(0).max(120).nullable().optional(),
+    lockedCourses: CourseCodeListSchema,
+    sessionExcludedCourses: CourseCodeListSchema,
+    excludedCourses: CourseCodeListSchema,
   })
   .refine(
     (data) => {

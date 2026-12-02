@@ -430,12 +430,18 @@ class AgentApiTests(TestCase):
         for mc in math_courses:
             self.assertTrue(mc["department"] == "MATH" or mc["code"].startswith("MATH"))
 
-        # 4. Query by GE type
+        # 4. Query by GE type against active academic_catalog.db
         ge_raw = search_course_catalog.invoke({"ge_type": "CC", "term": "Winter 2027"})
         ge_courses = json.loads(ge_raw)
         self.assertGreaterEqual(len(ge_courses), 1)
         self.assertTrue("CC" in ge_courses[0]["ge"] or ge_courses[0]["ge"] == "CC")
-        self.assertTrue(any(c["code"] == "PHIL 11" for c in ge_courses))
+
+        # 4b. ER search must return real catalog ER courses (never stale mock HIS 10A)
+        er_raw = search_course_catalog.invoke({"ge_type": "ER", "term": "Winter 2027"})
+        er_courses = json.loads(er_raw)
+        self.assertGreaterEqual(len(er_courses), 1)
+        self.assertTrue(all("ER" in str(c.get("ge", "")) for c in er_courses))
+        self.assertFalse(any(c["code"] == "HIS 10A" for c in er_courses))
 
         # 5. Non-existent course query returns empty list
         empty_raw = search_course_catalog.invoke({"query": "NONEXISTENT999"})
@@ -971,3 +977,176 @@ class AgentApiTests(TestCase):
         self.assertIn("Unable to update your schedule due to constraints", out_blocked)
         self.assertIn("Missing prerequisite(s) for CSE 101: CSE 30", out_blocked)
         self.assertNotIn("finalized", out_blocked)
+
+        # False replacement claim ("I have replaced ... Your calendar has been updated successfully")
+        # is also caught by _FALSE_SCHEDULE_SUCCESS_RE
+        from agent.agent import _FALSE_SCHEDULE_SUCCESS_RE
+
+        self.assertIsNotNone(
+            _FALSE_SCHEDULE_SUCCESS_RE.search(
+                "I have replaced EART 10 with HIS 80X. Your calendar has been updated successfully."
+            )
+        )
+
+    def test_update_preferences_locked_courses_add_replace_and_prompt(self):
+        import agent.schedule_solver as solver_mod
+        from agent.tools import (
+            get_inspection_tools,
+            set_tool_context,
+            solve_schedule_tool,
+            update_preferences,
+        )
+        from agent_api.prompt_builder import build_system_prompt
+
+        tool_names = [t.name for t in get_inspection_tools()]
+        self.assertIn("update_preferences", tool_names)
+        self.assertIn("solve_schedule_tool", tool_names)
+        self.assertNotIn("create_class_event", tool_names)
+        self.assertNotIn("delete_class_event", tool_names)
+
+        prefs: dict[str, object] = {
+            "targetTerm": "Winter 2027",
+            "targetCredits": 15,
+            "lockedCourses": [],
+            "sessionExcludedCourses": ["EART 10"],
+            "excludedCourses": ["AM 10"],
+        }
+        set_tool_context(
+            {
+                "name": "Caden",
+                "major": "Computer Science B.S.",
+                "standing": "Junior",
+            },
+            prefs,
+            [],
+        )
+
+        # Rule 2: Lock CSE 30
+        add_res = json.loads(update_preferences.invoke({"add_locked_courses": ["cse 30"]}))
+        self.assertEqual(add_res["status"], "PREFERENCES_UPDATED")
+        self.assertEqual(add_res["updates"]["lockedCourses"], ["CSE 30"])
+        self.assertEqual(prefs["lockedCourses"], ["CSE 30"])
+
+        # Rule 1: Replace CSE 30 with CSE 40
+        rep_res = json.loads(
+            update_preferences.invoke(
+                {"remove_locked_courses": ["CSE 30"], "add_locked_courses": ["CSE 40"]}
+            )
+        )
+        self.assertEqual(rep_res["updates"]["lockedCourses"], ["CSE 40"])
+        self.assertEqual(prefs["lockedCourses"], ["CSE 40"])
+
+        # solve_schedule_tool passes prefs["lockedCourses"] and merged exclusions to solve_schedule
+        captured: dict[str, object] = {}
+
+        def _fake_solve_schedule(**kwargs):
+            captured.update(kwargs)
+            return {"status": "OPTIMAL", "proposedCourses": [], "totalCredits": 0, "reason": None}
+
+        orig_solve = solver_mod.solve_schedule
+        solver_mod.solve_schedule = _fake_solve_schedule
+        try:
+            solve_schedule_tool.invoke({"required_courses": ["MATH 19B"]})
+        finally:
+            solver_mod.solve_schedule = orig_solve
+            set_tool_context({}, {}, [])
+
+        self.assertEqual(
+            captured["chat_context"]["requiredCourses"],
+            ["CSE 40", "MATH 19B"],
+        )
+        self.assertEqual(
+            captured["chat_context"]["excludedCourses"],
+            ["EART 10", "AM 10"],
+        )
+
+        # Golden system prompt includes mandatory rules, phrase mappings, and all 3 Desired State lists
+        prompt_text = build_system_prompt(
+            student={"name": "Caden", "major": "Computer Science B.S.", "standing": "Junior"},
+            preferences={
+                "targetCredits": 15,
+                "lockedCourses": ["CSE 40"],
+                "sessionExcludedCourses": ["CSE 30"],
+                "excludedCourses": ["AM 10"],
+            },
+            current_schedule=[],
+        )
+        self.assertIn("update_preferences", prompt_text)
+        self.assertIn("solve_schedule_tool", prompt_text)
+        self.assertIn("CONCURRENT ENROLLMENT (THE LAB RULE)", prompt_text)
+        self.assertIn("exceeds your 15-credit limit", prompt_text)
+        self.assertIn("**Locked Courses (Mandatory for Solver):** CSE 40", prompt_text)
+        self.assertIn("**Session Excluded Courses (Temporary):** CSE 30", prompt_text)
+        self.assertIn("**Permanent Excluded Courses (Never Take):** AM 10", prompt_text)
+        self.assertIn("clear_session_excluded_courses=True", prompt_text)
+        self.assertIn("clear_locked_courses=True", prompt_text)
+        self.assertIn("clearedSessionExcludedCourses", prompt_text)
+        self.assertIn("add_excluded_courses", prompt_text)
+
+    def test_update_preferences_exclusions_reconciliation_and_resets(self):
+        from agent.tools import set_tool_context, update_preferences
+
+        prefs: dict[str, object] = {
+            "targetTerm": "Winter 2027",
+            "targetCredits": 15,
+            "lockedCourses": ["CSE 30"],
+            "sessionExcludedCourses": [],
+            "excludedCourses": [],
+        }
+        set_tool_context(
+            {"name": "Caden", "major": "Computer Science B.S.", "standing": "Junior"},
+            prefs,
+            [],
+        )
+        try:
+            # Replace CSE 30 with CSE 100 -> removes CSE 30 from lockedCourses, adds to sessionExcludedCourses
+            res_rep = json.loads(
+                update_preferences.invoke(
+                    {
+                        "add_session_excluded_courses": ["cse  30"],
+                        "add_locked_courses": ["cse100"],
+                    }
+                )
+            )
+            self.assertEqual(res_rep["updates"]["lockedCourses"], ["CSE 100"])
+            self.assertEqual(res_rep["updates"]["sessionExcludedCourses"], ["CSE 30"])
+
+            # Permanently excluding CSE 100 removes it from lockedCourses and moves to excludedCourses
+            res_perm = json.loads(update_preferences.invoke({"add_excluded_courses": ["CSE 100"]}))
+            self.assertEqual(res_perm["updates"]["lockedCourses"], [])
+            self.assertEqual(res_perm["updates"]["excludedCourses"], ["CSE 100"])
+
+            # Latest-intent wins: locking CSE 30 & CSE 100 removes them from both exclusion lists
+            res_relock = json.loads(
+                update_preferences.invoke({"add_locked_courses": ["CSE 30", "CSE 100"]})
+            )
+            self.assertEqual(res_relock["updates"]["lockedCourses"], ["CSE 30", "CSE 100"])
+            self.assertEqual(res_relock["updates"]["sessionExcludedCourses"], [])
+            self.assertEqual(res_relock["updates"]["excludedCourses"], [])
+
+            # Session exclusion add/remove + clear returns clearedSessionExcludedCourses & retains lockedCourses
+            update_preferences.invoke({"add_session_excluded_courses": ["EART 10", "MATH 19B"]})
+            res_rem_sess = json.loads(
+                update_preferences.invoke({"remove_session_excluded_courses": ["MATH 19B"]})
+            )
+            self.assertEqual(res_rem_sess["updates"]["sessionExcludedCourses"], ["EART 10"])
+
+            res_clear_sess = json.loads(
+                update_preferences.invoke({"clear_session_excluded_courses": True})
+            )
+            self.assertEqual(res_clear_sess["updates"]["sessionExcludedCourses"], [])
+            self.assertEqual(res_clear_sess["clearedSessionExcludedCourses"], ["EART 10"])
+            self.assertEqual(prefs["lockedCourses"], ["CSE 30", "CSE 100"])
+
+            # Permanent exclusion remove & explicit clear_locked_courses
+            update_preferences.invoke({"add_excluded_courses": ["HIS 10A"]})
+            res_clear_locks = json.loads(update_preferences.invoke({"clear_locked_courses": True}))
+            self.assertEqual(res_clear_locks["updates"]["lockedCourses"], [])
+            self.assertEqual(prefs["excludedCourses"], ["HIS 10A"])
+
+            res_rem_perm = json.loads(
+                update_preferences.invoke({"remove_excluded_courses": ["HIS 10A"]})
+            )
+            self.assertEqual(res_rem_perm["updates"]["excludedCourses"], [])
+        finally:
+            set_tool_context({}, {}, [])

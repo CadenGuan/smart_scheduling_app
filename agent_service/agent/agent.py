@@ -54,8 +54,9 @@ def _detect_reported_completed_courses(prompt: str) -> List[str]:
 
 _FALSE_SCHEDULE_SUCCESS_RE = re.compile(
     r"\b(here\s+is\s+your\s+(?:new|updated|finalized|conflict-free)|"
-    r"i(?:'ve|\s+have)\s+(?:updated|generated|created|built|finalized)\s+your\s+(?:new\s+)?schedule|"
-    r"successfully\s+(?:added|scheduled|updated))\b",
+    r"i(?:'ve|\s+have)\s+(?:updated|generated|created|built|finalized|replaced|added|removed)\b|"
+    r"your\s+(?:calendar|schedule)\s+(?:has\s+been|is\s+now)\s+updated|"
+    r"successfully\s+(?:added|scheduled|updated|replaced|removed))\b",
     re.IGNORECASE,
 )
 _FAILURE_ACK_RE = re.compile(
@@ -449,7 +450,7 @@ def run_agent(
 
         # 0. Collect authoritatively from solve_schedule_tool if executed
         for tool_exec in tool_calls_executed:
-            if tool_exec.get("tool") == "solve_schedule_tool":
+            if tool_exec.get("tool") in ("solve_schedule_tool", "solve_schedule"):
                 used_solver = True
                 output_val = tool_exec.get("output")
                 parsed_solver = None
@@ -466,13 +467,18 @@ def run_agent(
                         if reason:
                             infeasible_reasons.append(str(reason))
                     else:
+                        solver_batch: List[Dict[str, Any]] = []
+                        batch_ids: set[str] = set()
                         for c in parsed_solver.get("proposedCourses", []):
-                            if isinstance(c, dict) and "id" in c and c["id"] not in course_ids_seen:
-                                course_ids_seen.add(c["id"])
-                                proposed_courses.append(dict(c))
+                            if isinstance(c, dict) and "id" in c and c["id"] not in batch_ids:
+                                batch_ids.add(c["id"])
+                                solver_batch.append(dict(c))
+                        if solver_batch:
+                            proposed_courses = solver_batch
+                            course_ids_seen = batch_ids
 
-        # Prevent LLM from claiming success when solve_schedule_tool returned INFEASIBLE,
-        # while preserving honest diagnostic explanations (e.g. missing prereqs/constraints).
+        # Prevent LLM from claiming calendar updates happened when neither solver nor schedule
+        # mutation tools succeeded.
         succeeded_mutation = any(
             tc.get("tool") in ("create_class_event", "delete_class_event")
             and str(tc.get("output", "")).startswith("Successfully")
@@ -480,6 +486,15 @@ def run_agent(
         )
         if used_solver and not proposed_courses and infeasible_reasons and not succeeded_mutation:
             content_text = _sanitize_infeasible_response(content_text, infeasible_reasons)
+        elif (
+            not proposed_courses
+            and not succeeded_mutation
+            and _FALSE_SCHEDULE_SUCCESS_RE.search(content_text or "")
+        ):
+            content_text = (
+                "⚠️ **No calendar update was executed** — no schedule mutation tool succeeded for this request. "
+                "Your previous calendar schedule was left unchanged."
+            )
 
         # 1. Collect from executed search_course_catalog tool calls (only when solver did not run)
         if not used_solver:

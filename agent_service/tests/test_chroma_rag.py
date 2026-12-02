@@ -218,12 +218,57 @@ class TestChromaRAG(unittest.TestCase):
         self.assertEqual(alias_out["scores"]["CSE 185S"], 500)
         self.assertEqual(alias_out["scores"]["CSE 140"], 400)
 
-        # Persistence helper test
+        # Persistence helper test: scores allocated strictly to the 5 tiers of selected major
+        from agent.degree_scraper import DEGREE_GROUP_SCORES
+
+        self.assertEqual(
+            set(DEGREE_GROUP_SCORES.keys()),
+            {"LOWER_DIVISION", "UPPER_DIVISION", "COMPREHENSIVE", "DC", "ELECTIVES"},
+        )
         json_path = os.path.join(self.temp_dir.name, "degree_course_groups.json")
+        umbrella_empty = {
+            "groups": {
+                "LOWER_DIVISION": [],
+                "UPPER_DIVISION": [],
+                "COMPREHENSIVE": [],
+                "DC": [],
+                "ELECTIVES": [],
+            },
+            "scores": {},
+        }
+        other_major = {
+            "groups": {
+                "LOWER_DIVISION": ["BIOE 20C"],
+                "UPPER_DIVISION": [],
+                "COMPREHENSIVE": [],
+                "DC": [],
+                "ELECTIVES": [],
+            },
+            "scores": {"BIOE 20C": 1000, "UNRELATED 1": 10},
+        }
         with open(json_path, "w", encoding="utf-8") as jf:
-            json.dump({"Computer Science B.S.": extracted, "Alias Major B.S.": alias_out}, jf)
+            json.dump(
+                {
+                    "Bachelor's Degrees": umbrella_empty,
+                    "Computer Science B.S.": extracted,
+                    "Alias Major B.S.": alias_out,
+                    "Biology B.S.": other_major,
+                },
+                jf,
+            )
         loaded_scores = load_degree_course_scores("Computer Science B.S.", json_path=json_path)
         self.assertEqual(loaded_scores.get("CSE 30"), 1000)
+        # Courses from other majors or outside the 5 requirement groups must not be scored
+        self.assertNotIn("BIOE 20C", loaded_scores)
+        self.assertEqual(
+            set(loaded_scores.values()).issubset({400, 500, 600, 800, 1000}),
+            True,
+        )
+        # Umbrella index entries with empty groups never hijack partial matching
+        self.assertEqual(load_degree_course_scores("Bachelor's", json_path=json_path), {})
+        # Other major scores ignore stale non-group score keys like UNRELATED 1: 10
+        bio_scores = load_degree_course_scores("Biology B.S.", json_path=json_path)
+        self.assertEqual(bio_scores, {"BIOE 20C": 1000})
         self.assertEqual(load_degree_course_scores("Unknown Major", json_path=json_path), {})
 
 

@@ -14,7 +14,6 @@ import { CalendarEvent, UserScheduleItem } from 'shared';
 import { CalendarService } from '../../services/calendarService';
 import { ScheduleService } from '../../services/scheduleService';
 import { AuthService } from '../../services/authService';
-import { useAuthStore } from '../../store/authStore';
 import { mapScheduleItemsToFullCalendar, FullCalendarEventItem } from '../../utils/calendarMapping';
 import { getBadgesList } from '../../utils/conflictUtils';
 
@@ -31,9 +30,6 @@ interface CalendarPreviewState {
   isExporting: boolean;
   isSyncing: boolean;
   isConnectedToGoogle: boolean;
-  isConnectingGoogle: boolean;
-  showGoogleLoginPrompt: boolean;
-  dismissedGooglePrompt: boolean;
   syncMessage: string | null;
   syncError: string | null;
   isRoadmapOpen: boolean;
@@ -69,9 +65,6 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
       isExporting: false,
       isSyncing: false,
       isConnectedToGoogle: false,
-      isConnectingGoogle: false,
-      showGoogleLoginPrompt: false,
-      dismissedGooglePrompt: false,
       syncMessage: null,
       syncError: null,
       isRoadmapOpen: false,
@@ -136,10 +129,7 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
     try {
       const settings = await ScheduleService.fetchSettings();
       if (settings) {
-        this.safeSetState((prev) => ({
-          isConnectedToGoogle: settings.isConnectedToGoogle,
-          showGoogleLoginPrompt: settings.isConnectedToGoogle ? false : !prev.dismissedGooglePrompt,
-        }));
+        this.safeSetState({ isConnectedToGoogle: settings.isConnectedToGoogle });
       }
     } catch {}
   };
@@ -182,45 +172,26 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
     }
   };
 
-  handleConnectGoogleMcp = async (): Promise<void> => {
+  handleReconnectGoogle = async (): Promise<void> => {
     try {
-      this.safeSetState({ isConnectingGoogle: true, syncError: null, syncMessage: null });
       const authData = await AuthService.getGoogleAuthUrl();
-      if (authData?.configured && authData?.url) {
+      if (authData?.url) {
         window.location.href = authData.url;
-        return;
       }
-
-      const currentEmail = useAuthStore.getState().user?.email;
-      const authResult = await AuthService.googleAuth({
-        idToken: currentEmail || 'mock-google-token-slug@ucsc.edu',
-        isMock: true,
-      });
-      useAuthStore.getState().setAuth(authResult.token, authResult.user);
-      this.safeSetState({
-        isConnectedToGoogle: true,
-        isConnectingGoogle: false,
-        showGoogleLoginPrompt: false,
-        dismissedGooglePrompt: false,
-        syncMessage: 'Logged in through Google MCP. Click Sync Now to sync your schedule.',
-      });
     } catch (err: any) {
-      this.safeSetState({
-        isConnectingGoogle: false,
-        syncError: err?.message || 'Failed to log in through Google MCP.',
-      });
+      this.safeSetState({ syncError: err?.message || 'Failed to initiate Google authentication' });
     }
   };
 
   handleTriggerSync = async (): Promise<void> => {
     if (!this.state.isConnectedToGoogle) {
-      this.safeSetState({
-        showGoogleLoginPrompt: true,
-        dismissedGooglePrompt: false,
-        syncMessage: null,
-        syncError: null,
-      });
-      return;
+      try {
+        const authData = await AuthService.getGoogleAuthUrl();
+        if (authData?.url) {
+          window.location.href = authData.url;
+          return;
+        }
+      } catch {}
     }
 
     try {
@@ -239,23 +210,10 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
       }
       await this.loadSchedule();
     } catch (err: any) {
-      const msg = err?.message || 'Failed to sync with Google Calendar';
-      const notConnected =
-        err?.code === 'GOOGLE_NOT_CONNECTED' || /not connected|google mcp/i.test(msg);
-      if (notConnected) {
-        this.safeSetState({
-          isSyncing: false,
-          isConnectedToGoogle: false,
-          showGoogleLoginPrompt: true,
-          dismissedGooglePrompt: false,
-          syncError: null,
-        });
-      } else {
-        this.safeSetState({
-          isSyncing: false,
-          syncError: msg,
-        });
-      }
+      this.safeSetState({
+        isSyncing: false,
+        syncError: err?.message || 'Failed to sync with Google Calendar',
+      });
     }
   };
 
@@ -364,8 +322,6 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
       selectedEvent,
       isExporting,
       isSyncing,
-      isConnectingGoogle,
-      showGoogleLoginPrompt,
       syncMessage,
       syncError,
       isRoadmapOpen,
@@ -403,7 +359,7 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
         startDate,
         endDate,
         isImported: e.type === 'GOOGLE_CALENDAR_BUSY',
-        syncStatus: 'pending',
+        syncStatus: this.state.isConnectedToGoogle ? 'synced' : 'pending',
         googleEventId: null,
       }));
       fullCalendarEvents = mapScheduleItemsToFullCalendar(converted);
@@ -473,11 +429,17 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
               }`}
               title={
                 !this.state.isConnectedToGoogle
-                  ? 'Log in through Google MCP first to sync your schedule'
+                  ? 'Link Google account to sync schedule'
                   : 'Synchronize pending schedule events with Google Calendar'
               }
             >
-              <span>{isSyncing ? '⏳ Syncing...' : '🔄 Sync Now'}</span>
+              <span>
+                {isSyncing
+                  ? '⏳ Syncing...'
+                  : !this.state.isConnectedToGoogle
+                    ? '📅 Sync to Google Calendar'
+                    : '🔄 Sync Now'}
+              </span>
             </button>
 
             {/* Prereq Roadmap Button */}
@@ -509,35 +471,6 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
           </div>
         </div>
 
-        {/* Google MCP Login Prompt */}
-        {showGoogleLoginPrompt && !this.state.isConnectedToGoogle && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap justify-between items-center gap-2">
-            <span>
-              🔒 Google account is not logged in. Please log in through Google MCP to sync your
-              schedule.
-            </span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={this.handleConnectGoogleMcp}
-                disabled={isConnectingGoogle}
-                className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700 disabled:opacity-50 transition-colors"
-              >
-                {isConnectingGoogle ? 'Connecting...' : 'Log in through Google MCP'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  this.safeSetState({ showGoogleLoginPrompt: false, dismissedGooglePrompt: true })
-                }
-                className="font-bold text-amber-700 hover:text-amber-950"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Sync notification banners */}
         {syncMessage && (
           <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs text-emerald-800 flex justify-between items-center">
@@ -561,10 +494,10 @@ export class CalendarPreview extends BaseComponent<CalendarPreviewProps, Calenda
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={this.handleConnectGoogleMcp}
+                onClick={this.handleReconnectGoogle}
                 className="underline font-bold text-rose-900 hover:text-rose-950"
               >
-                Log in through Google MCP
+                Reconnect Google
               </button>
               <button
                 type="button"

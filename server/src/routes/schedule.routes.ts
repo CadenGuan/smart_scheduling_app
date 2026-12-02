@@ -3,6 +3,7 @@ import { requireAuth, AuthenticatedRequest } from '../middleware/auth.middleware
 import { validateBody } from '../middleware/validate.middleware.js';
 import { CreateScheduleEventRequestSchema, UpdateScheduleEventRequestSchema } from 'shared';
 import { scheduleQueries } from '../db/queries/scheduleQueries.js';
+import { SyncEngineService } from '../services/syncEngine.service.js';
 import {
   syncUserCalendarFromSchedule,
   validateScheduleEventConstraints,
@@ -53,6 +54,11 @@ router.post(
     if (!created.isImported) {
       syncUserCalendarFromSchedule(userId);
     }
+
+    // Trigger asynchronous background sync if enabled and connected
+    try {
+      SyncEngineService.triggerBackgroundSync(userId);
+    } catch {}
 
     res.status(201).json({
       success: true,
@@ -117,6 +123,11 @@ router.put(
     if (!updated.isImported) {
       syncUserCalendarFromSchedule(userId);
     }
+
+    // Trigger asynchronous background sync
+    try {
+      SyncEngineService.triggerBackgroundSync(userId);
+    } catch {}
 
     res.status(200).json({
       success: true,

@@ -18,10 +18,51 @@ from .dag_solver import (
     load_course_dag,
     strip_non_course_prereqs,
 )
-from .degree_scraper import DEGREE_GROUP_SCORES, load_degree_course_scores
+from .degree_scraper import load_degree_course_scores
 
 _COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\s+\d+[A-Z]*$")
 _LAB_CODE_RE = re.compile(r"^([A-Z]{2,5}\s+\d+)L$")
+_CONCURRENT_REQ_RE = re.compile(
+    r"(?:must\s+be\s+taken\s+concurrently\s+with|(?<!previous\s)(?<!or\s)\bconcurrent\s+enrollment\s+in)\s+([A-Z]{2,5}\s*\d+[A-Z]*)",
+    re.IGNORECASE,
+)
+_PREV_OR_CONCURRENT_RE = re.compile(
+    r"previous\s+or\s+concurrent\s+enrollment\s+in\s+([A-Z]{2,5}\s*\d+[A-Z]*)",
+    re.IGNORECASE,
+)
+
+
+def _norm_code(raw: str) -> str:
+    m = re.match(r"^\s*([A-Za-z]{2,5})\s*(\d+[A-Za-z]*)\s*$", str(raw or ""))
+    return f"{m.group(1).upper()} {m.group(2).upper()}" if m else str(raw or "").strip().upper()
+
+
+def _extract_concurrent_coreqs(
+    catalog: List[Dict[str, Any]],
+) -> Tuple[Dict[str, set[str]], Dict[str, set[str]]]:
+    """
+    Parses concurrent co-requisite relationships from catalog raw_prereqs:
+      - required_concurrent[parent] -> set of concurrent co-reqs forced when parent is taken
+      - allow_concurrent[course] -> set of parents that may be taken concurrently instead of prior
+    """
+    required_concurrent: Dict[str, set[str]] = {}
+    allow_concurrent: Dict[str, set[str]] = {}
+    for row in catalog:
+        code = str(row.get("course_code") or row.get("code") or "").strip().upper()
+        if not code:
+            continue
+        raw_pr = str(row.get("raw_prereqs") or "")
+        for m in _CONCURRENT_REQ_RE.finditer(raw_pr):
+            target = _norm_code(m.group(1))
+            if target and target != code:
+                required_concurrent.setdefault(code, set()).add(target)
+                allow_concurrent.setdefault(target, set()).add(code)
+        for m in _PREV_OR_CONCURRENT_RE.finditer(raw_pr):
+            parent = _norm_code(m.group(1))
+            if parent and parent != code:
+                allow_concurrent.setdefault(code, set()).add(parent)
+    return required_concurrent, allow_concurrent
+
 
 _DAY_MAP: Dict[str, str] = {
     "m": "Monday",
@@ -268,6 +309,85 @@ def _section_violates_time_prefs(
     return False
 
 
+def _diagnose_infeasibility_reason(
+    required_courses: List[str],
+    sections: List[Dict[str, Any]],
+    lectures_by_course: Dict[str, List[int]],
+    required_concurrent_map: Dict[str, set[str]],
+    completed_set: set[str],
+    combined_blocks: List[Any],
+    target_credits: int,
+) -> str:
+    """Produces a specific, actionable reason when hard constraints prevent a feasible schedule."""
+    if required_courses:
+        forced_codes: List[str] = []
+        for rc in required_courses:
+            if rc not in forced_codes:
+                forced_codes.append(rc)
+            for cr in sorted(required_concurrent_map.get(rc, set())):
+                if cr not in completed_set and cr not in forced_codes:
+                    forced_codes.append(cr)
+
+        min_credits = 0
+        for code in forced_codes:
+            idxs = lectures_by_course.get(code, [])
+            if idxs:
+                min_credits += min(sections[i]["credits"] for i in idxs)
+        if min_credits > target_credits:
+            return (
+                f"Adding {', '.join(required_courses)} requires {min_credits} credits "
+                f"(including required co-requisites), exceeding your {target_credits}-credit limit. "
+                "Would you like to increase your limit or remove another course?"
+            )
+
+        occupied_blocks: List[Tuple[str, int, int, str]] = []
+        for blk in combined_blocks:
+            if not isinstance(blk, dict):
+                continue
+            b_days = _parse_days(blk.get("days"))
+            b_s = _parse_minutes(blk.get("startTime") or blk.get("start_time"))
+            b_e = _parse_minutes(blk.get("endTime") or blk.get("end_time"))
+            if b_days and b_s is not None and b_e is not None and b_e > b_s:
+                label = str(blk.get("label") or blk.get("title") or "Scheduled Break / Busy Block")
+                for d in b_days:
+                    occupied_blocks.append((d, b_s, b_e, label))
+
+        for code in forced_codes:
+            idxs = lectures_by_course.get(code, [])
+            if not idxs:
+                continue
+            conflicts = [_items_conflict(sections[i], occupied_blocks) for i in idxs]
+            if all(conflicts):
+                return f"Time conflict: {conflicts[0]}."
+
+        for a_idx in range(len(forced_codes)):
+            c1 = forced_codes[a_idx]
+            secs1 = [sections[i] for i in lectures_by_course.get(c1, [])]
+            for b_idx in range(a_idx + 1, len(forced_codes)):
+                c2 = forced_codes[b_idx]
+                secs2 = [sections[i] for i in lectures_by_course.get(c2, [])]
+                if (
+                    secs1
+                    and secs2
+                    and all(
+                        _items_conflict(
+                            s1,
+                            [(d, s2["start_min"], s2["end_min"], c2) for d in s2["days"]],
+                        )
+                        is not None
+                        for s1 in secs1
+                        for s2 in secs2
+                    )
+                ):
+                    return f"Time conflict: {c1} conflicts with {c2} across all available sections."
+
+    req_msg = f" for {', '.join(required_courses)}" if required_courses else ""
+    return (
+        f"No valid non-overlapping schedule{req_msg} fits within "
+        f"{target_credits} credits and your calendar/time constraints."
+    )
+
+
 def _solve_pass(
     model: cp_model.CpModel,
     prev_values: Optional[List[int]] = None,
@@ -309,9 +429,30 @@ def solve_schedule(
 
     required_courses: List[str] = []
     for c in ctx.get("requiredCourses") or []:
-        norm_c = str(c).strip().upper()
+        norm_c = _norm_code(str(c))
         if norm_c and norm_c not in required_courses:
             required_courses.append(norm_c)
+
+    excluded_courses_set: set[str] = set()
+    for raw_ex in (
+        list(ctx.get("excludedCourses") or [])
+        + list(prefs.get("sessionExcludedCourses") or [])
+        + list(prefs.get("excludedCourses") or [])
+    ):
+        norm_ex = _norm_code(str(raw_ex))
+        if norm_ex:
+            excluded_courses_set.add(norm_ex)
+
+    conflicting_req_excl = [c for c in required_courses if c in excluded_courses_set]
+    if conflicting_req_excl:
+        return {
+            "status": "INFEASIBLE",
+            "proposedCourses": [],
+            "totalCredits": 0,
+            "reason": (
+                f"Course conflict: {', '.join(conflicting_req_excl)} cannot be both required and excluded."
+            ),
+        }
 
     major = str(ctx.get("major") or prefs.get("major") or "").strip()
     custom_group_scores = ctx.get("groupScores")
@@ -358,22 +499,50 @@ def solve_schedule(
     offered_lectures_by_code: set[str] = {
         s["course_code"] for s in raw_sections if s["section_type"] == "LECTURE"
     }
+    required_concurrent_map, allow_concurrent_map = _extract_concurrent_coreqs(catalog)
 
-    eligible_sections = [
-        s
-        for s in raw_sections
+    # First-pass base eligibility without concurrent allowance so we know which parents are
+    # actually eligible on their own before allowing their concurrent co-req labs.
+    base_eligible_codes: set[str] = {
+        c
+        for c in offered_lectures_by_code
         if _is_course_eligible_for_solver(
-            s["course_code"],
+            c, active_dag, completed_set, cs_graph, use_cs_fallback, expanded_completed_set
+        )
+    }
+
+    def _is_eligible_with_concurrent(code: str) -> bool:
+        if code in base_eligible_codes:
+            return True
+        if code in completed_set:
+            return False
+        concurrent_parents = set(allow_concurrent_map.get(code, set()))
+        lab_match = _LAB_CODE_RE.match(code)
+        if lab_match:
+            concurrent_parents.add(lab_match.group(1))
+        eligible_parents = {p for p in concurrent_parents if p in base_eligible_codes}
+        if not eligible_parents:
+            return False
+        return _is_course_eligible_for_solver(
+            code,
             active_dag,
             completed_set,
             cs_graph,
             use_cs_fallback,
-            expanded_completed_set,
+            expanded_completed_set | eligible_parents,
         )
-    ]
+
     eligible_lectures_by_code: set[str] = {
-        s["course_code"] for s in eligible_sections if s["section_type"] == "LECTURE"
+        c
+        for c in offered_lectures_by_code
+        if c not in excluded_courses_set and _is_eligible_with_concurrent(c)
     }
+    eligible_sections = [
+        s
+        for s in raw_sections
+        if s["course_code"] in eligible_lectures_by_code
+        and s["course_code"] not in excluded_courses_set
+    ]
 
     sections = [
         s
@@ -482,7 +651,7 @@ def solve_schedule(
             for j in disc_indices:
                 model.add(sec_vars[j] == 0)
 
-    # Hard constraint 3: L-lab co-requisite rule
+    # Hard constraint 3: Bidirectional concurrent enrollment & L-lab co-requisite rules
     for code, lec_indices in lectures_by_course.items():
         lab_match = _LAB_CODE_RE.match(code)
         if lab_match:
@@ -498,16 +667,42 @@ def solve_schedule(
                     for i in lec_indices:
                         model.add(sec_vars[i] == 0)
 
-    # Hard constraint 4: Ignore unrequested low-credit (< 3) seminars/PE/activities unless requested
-    # or explicitly part of the student's degree requirements as a lab co-requisite.
+        for coreq_code in required_concurrent_map.get(code, set()):
+            if coreq_code in completed_set:
+                continue
+            coreq_indices = lectures_by_course.get(coreq_code, [])
+            if coreq_indices:
+                model.add(
+                    sum(sec_vars[i] for i in lec_indices) <= sum(sec_vars[c] for c in coreq_indices)
+                )
+            else:
+                if code in required_courses:
+                    return {
+                        "status": "INFEASIBLE",
+                        "proposedCourses": [],
+                        "totalCredits": 0,
+                        "reason": (
+                            f"Required course {code} requires concurrent enrollment in {coreq_code}, "
+                            "which has no feasible non-conflicting sections."
+                        ),
+                    }
+                for i in lec_indices:
+                    model.add(sec_vars[i] == 0)
+
+    # Hard constraint 4: Ignore unrequested low-credit (< 3) seminars/PE/activities unless requested,
+    # listed as a major degree lab, or required concurrently by an offered course.
+    all_concurrent_targets = {
+        tgt for targets in required_concurrent_map.values() for tgt in targets
+    }
     req_set = set(required_courses)
     for idx, sec in enumerate(sections):
         if sec["section_type"] != "LECTURE" or sec["course_code"] in req_set:
             continue
-        is_degree_lab = (
-            bool(_LAB_CODE_RE.match(sec["course_code"])) and sec["course_code"] in group_scores
+        is_degree_lab = bool(_LAB_CODE_RE.match(sec["course_code"])) and (
+            sec["course_code"] in group_scores or sec["course_code"] in all_concurrent_targets
         )
-        if sec["credits"] < 3 and not is_degree_lab:
+        is_required_coreq = sec["course_code"] in all_concurrent_targets
+        if sec["credits"] < 3 and not is_degree_lab and not is_required_coreq:
             model.add(sec_vars[idx] == 0)
 
     # Hard constraint 5: Credit cap
@@ -518,15 +713,20 @@ def solve_schedule(
     # Check base feasibility first (especially when required_courses are constrained)
     solver, status = _solve_pass(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        req_msg = f" for {', '.join(required_courses)}" if required_courses else ""
+        reason = _diagnose_infeasibility_reason(
+            required_courses=required_courses,
+            sections=sections,
+            lectures_by_course=lectures_by_course,
+            required_concurrent_map=required_concurrent_map,
+            completed_set=completed_set,
+            combined_blocks=combined_blocks,
+            target_credits=target_credits,
+        )
         return {
             "status": "INFEASIBLE",
             "proposedCourses": [],
             "totalCredits": 0,
-            "reason": (
-                f"No valid non-overlapping schedule{req_msg} fits within "
-                f"{target_credits} credits and your calendar/time constraints."
-            ),
+            "reason": reason,
         }
 
     prev_vals = [solver.value(v) for v in sec_vars]
@@ -593,13 +793,13 @@ def solve_schedule(
                 model.add(ge_slots == best_ge)
                 prev_vals = [solver.value(v) for v in sec_vars]
 
-    # Lexicographic Pass 2: Literal Degree Group Score Sum (1000 / 800 / 600 / 500 / 400 / 10)
-    default_other = DEGREE_GROUP_SCORES["OTHER"]
+    # Lexicographic Pass 2: Degree Group Score Sum allocated strictly to the selected
+    # major's 5 groups (LOWER_DIVISION=1000, UPPER_DIVISION=800, COMPREHENSIVE=600,
+    # DC=500, ELECTIVES=400); non-major / unlisted courses receive 0.
     lecture_indices = [i for i, s in enumerate(sections) if s["section_type"] == "LECTURE"]
     if lecture_indices:
         group_score_expr = sum(
-            group_scores.get(sections[i]["course_code"], default_other) * sec_vars[i]
-            for i in lecture_indices
+            group_scores.get(sections[i]["course_code"], 0) * sec_vars[i] for i in lecture_indices
         )
         model.maximize(group_score_expr)
         solver, status = _solve_pass(model, prev_vals, sec_vars)

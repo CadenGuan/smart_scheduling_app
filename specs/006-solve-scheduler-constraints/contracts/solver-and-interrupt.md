@@ -24,7 +24,7 @@
     6. Explicit `requiredCourses`: if any requested course fails eligibility, catalog availability, or active time/credit constraints, MUST return `status="INFEASIBLE"` with structured `reason` distinguishing unoffered in catalog vs. unmet prerequisites/completed vs. time/window/credit conflict (never dropped).
   - **Lexicographic Objective Passes** (sequentially maximizing/minimizing and pinning `expr == best_val` + solution hints on the same `CpModel`):
     1. **GE Quota** (if `effective_ge_target > 0`): maximize `ge_slots` where `0 <= ge_slots <= effective_ge_target` and `ge_slots <= count(selected non-required courses satisfying distinct remaining GEs)`, with `effective_ge_target = max(0, desiredGeCount - count(requiredCourses satisfying remaining GEs))`
-    2. **Degree Group Score**: maximize `sum(primary_score * lecture_var)` using literal `1000 | 800 | 600 | 500 | 400 | 10`
+    2. **Degree Group Score**: maximize `sum(primary_score * lecture_var)` allocated strictly to the student's selected major across `LOWER_DIVISION (1000) | UPPER_DIVISION (800) | COMPREHENSIVE (600) | DC (500) | ELECTIVES (400)` (`0` for non-major courses)
     3. **GE Topic Relevance** (if `geTopicScores` non-empty): maximize `sum(geTopicScores.get(code, 0) * lecture_var)`
     4. **DAG Depth Tiebreaker**: maximize `sum(calculate_dag_depth(code) * lecture_var)`
     5. **Soft Time-Gap Deviation** (if `preferredGapMinutes is not None`): minimize `sum(|actual_gap - preferredGapMinutes|)` across adjacent same-day sections `adj_{i,j,d}`

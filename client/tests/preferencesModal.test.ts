@@ -546,5 +546,46 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(page.state.currentStep).toBe(2);
       expect(page.state.stepValidationError).toContain('Completed courses are required');
     });
+
+    it('renders removable chips for Pinned Courses (lockedCourses) and Never Take Courses (excludedCourses) while silently preserving sessionExcludedCourses on Save', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+      const modal = new PreferencesModal({
+        isOpen: true,
+        user: {
+          ...mockUser,
+          preferences: {
+            ...mockUser.preferences,
+            lockedCourses: ['CSE 30', 'CSE 100'],
+            excludedCourses: ['AM 10'],
+            sessionExcludedCourses: ['EART 10'],
+          },
+        } as any,
+        onClose: vi.fn(),
+        onSave,
+      });
+
+      const html = cleanHtml(renderToString(modal.render()));
+      expect(html).toContain('Pinned Courses');
+      expect(html).toContain('Never Take Courses');
+      expect(html).toContain('Remove pinned course CSE 30');
+      expect(html).toContain('Remove pinned course CSE 100');
+      expect(html).toContain('Remove excluded course AM 10');
+      expect(html).not.toContain('EART 10');
+
+      modal.handleRemoveLockedCourse('CSE 30');
+      modal.handleRemoveLockedCourse('CSE 100');
+      modal.handleRemoveExcludedCourse('AM 10');
+
+      await modal.handleSave({ preventDefault: vi.fn() } as any);
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          preferences: expect.objectContaining({
+            lockedCourses: [],
+            excludedCourses: [],
+            sessionExcludedCourses: ['EART 10'],
+          }),
+        })
+      );
+    });
   });
 });

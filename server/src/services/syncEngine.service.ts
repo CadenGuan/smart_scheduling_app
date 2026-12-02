@@ -128,7 +128,7 @@ export class SyncEngineService {
         syncedCount: 0,
         failedCount: pendingEvents.length,
         pendingCount: 0,
-        message: 'No Google OAuth token available. Please log in through Google MCP.',
+        message: 'No Google OAuth token available.',
       };
     }
 
@@ -174,5 +174,20 @@ export class SyncEngineService {
       pendingCount: 0,
       message,
     };
+  }
+
+  /**
+   * Non-blocking background sync trigger.
+   */
+  static triggerBackgroundSync(userId: string): void {
+    const settings = settingsQueries.getUserSettings(userId);
+    if (settings.syncEnabled && settings.isConnectedToGoogle) {
+      // Run asynchronously without awaiting
+      setTimeout(() => {
+        this.syncUserSchedule(userId).catch((err) => {
+          console.error(`[SyncEngine] Background sync error for user ${userId}:`, err);
+        });
+      }, 0);
+    }
   }
 }

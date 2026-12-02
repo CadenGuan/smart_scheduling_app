@@ -475,4 +475,199 @@ describe('US-2-T-1 Agent Interrupt Metadata & Conditional Solver Persistence', (
     const finalCodes = scheduleQueries.getScheduleByUserId(userId).map((s) => s.courseCode);
     expect(finalCodes).toEqual(['AM 10']);
   });
+
+  it('persists later OPTIMAL solver result even when an earlier solve_schedule_tool call in the same turn was INFEASIBLE', async () => {
+    const newCourse = {
+      id: 'his-80x-01',
+      code: 'HIS 80X',
+      title: 'HIS 80X: History of the Modern Civil Rights Movement',
+      department: 'HIS',
+      level: 'LOWER' as const,
+      type: 'GE' as const,
+      instructor: 'Cobbins-Modica',
+      location: 'PhysSciences 136',
+      days: ['Tuesday', 'Thursday'] as const,
+      startTime: '15:20',
+      endTime: '16:55',
+      color: '#F9CA24',
+      credits: 5,
+      term: 'Winter 2027',
+    };
+
+    vi.spyOn(AgentService, 'queryAgent').mockResolvedValue({
+      response: 'I have replaced CSE 20 with HIS 80X!',
+      toolCalls: [
+        {
+          tool: 'solve_schedule_tool',
+          output: JSON.stringify({
+            status: 'INFEASIBLE',
+            proposedCourses: [],
+            totalCredits: 0,
+            reason: 'Missing prerequisite(s) for HIS 121B.',
+          }),
+        },
+        {
+          tool: 'solve_schedule_tool',
+          output: JSON.stringify({
+            status: 'OPTIMAL',
+            proposedCourses: [newCourse],
+            totalCredits: 5,
+            reason: null,
+          }),
+        },
+      ],
+      metadata: { model: 'gemini-3-flash-preview', pendingInterrupt: null },
+      proposedCourses: [newCourse as any],
+    });
+
+    const res = await request(app)
+      .post('/api/agent/chat')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prompt: 'Replace CSE 20 with another elective' });
+
+    expect(res.status).toBe(200);
+    const savedCodes = scheduleQueries.getScheduleByUserId(userId).map((s) => s.courseCode);
+    expect(savedCodes).toEqual(['HIS 80X']);
+    const savedCalIds = calendarQueries.getUserCalendarEvents(userId, 'Winter 2027').map((e) => e.id);
+    expect(savedCalIds).toEqual(['his-80x-01']);
+  });
+
+  it('persists lockedCourses from update_preferences when OPTIMAL and reverts failed lock mutations on INFEASIBLE', async () => {
+    // Turn 1: Lock CSE 30 with OPTIMAL solver result -> persists lockedCourses: ['CSE 30']
+    vi.spyOn(AgentService, 'queryAgent').mockResolvedValueOnce({
+      response: 'Added CSE 30 to your schedule.',
+      toolCalls: [
+        {
+          tool: 'update_preferences',
+          output: JSON.stringify({
+            status: 'PREFERENCES_UPDATED',
+            action: 'UPDATE_PREFERENCES',
+            updates: { lockedCourses: ['CSE 30'] },
+          }),
+        },
+        {
+          tool: 'solve_schedule_tool',
+          output: JSON.stringify({
+            status: 'OPTIMAL',
+            proposedCourses: [],
+            totalCredits: 0,
+            reason: null,
+          }),
+        },
+      ],
+      metadata: { model: 'gemini-3-flash-preview', pendingInterrupt: null },
+      proposedCourses: [],
+    });
+
+    const lockRes = await request(app)
+      .post('/api/agent/chat')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prompt: 'I want to take CSE 30' });
+    expect(lockRes.status).toBe(200);
+    const prefsAfterLock = JSON.parse(userQueries.findById(userId)!.preferences!);
+    expect(prefsAfterLock.lockedCourses).toEqual(['CSE 30']);
+
+    // Turn 2: Next chat forwards lockedCourses: ['CSE 30'] in context.preferences;
+    // an INFEASIBLE solver turn must roll back ALL update_preferences mutations from that turn
+    const querySpy = vi.spyOn(AgentService, 'queryAgent').mockResolvedValueOnce({
+      response: 'Adding CSE 100 exceeds your credit limit.',
+      toolCalls: [
+        {
+          tool: 'update_preferences',
+          output: JSON.stringify({
+            status: 'PREFERENCES_UPDATED',
+            action: 'UPDATE_PREFERENCES',
+            updates: {
+              lockedCourses: ['CSE 30', 'CSE 100'],
+              sessionExcludedCourses: ['MATH 19B'],
+              excludedCourses: ['EART 10'],
+              targetCredits: 17,
+            },
+          }),
+        },
+        {
+          tool: 'solve_schedule_tool',
+          output: JSON.stringify({
+            status: 'INFEASIBLE',
+            proposedCourses: [],
+            totalCredits: 0,
+            reason: 'Adding CSE 100 exceeds your 15-credit limit.',
+          }),
+        },
+      ],
+      metadata: { model: 'gemini-3-flash-preview', pendingInterrupt: null },
+      proposedCourses: [],
+    });
+
+    const failRes = await request(app)
+      .post('/api/agent/chat')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prompt: 'Also add CSE 100' });
+    expect(failRes.status).toBe(200);
+    expect(querySpy.mock.calls[0]?.[2]?.preferences?.lockedCourses).toEqual(['CSE 30']);
+
+    const prefsAfterFail = JSON.parse(userQueries.findById(userId)!.preferences!);
+    expect(prefsAfterFail.lockedCourses).toEqual(['CSE 30']);
+    expect(prefsAfterFail.sessionExcludedCourses ?? []).toEqual([]);
+    expect(prefsAfterFail.excludedCourses ?? []).toEqual([]);
+    expect(prefsAfterFail.targetCredits).toBe(15);
+  });
+
+  it('DELETE /api/agent/messages clears sessionExcludedCourses while keeping lockedCourses and excludedCourses', async () => {
+    await request(app)
+      .put(`/api/users/${userId}/preferences`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        targetTerm: 'Winter 2027',
+        targetCredits: 15,
+        lockedCourses: ['CSE 100'],
+        sessionExcludedCourses: ['CSE 30'],
+        excludedCourses: ['EART 10'],
+      });
+
+    const clearRes = await request(app)
+      .delete('/api/agent/messages')
+      .set('Authorization', `Bearer ${token}`);
+    expect(clearRes.status).toBe(200);
+
+    const prefsAfterClear = JSON.parse(userQueries.findById(userId)!.preferences!);
+    expect(prefsAfterClear.sessionExcludedCourses).toEqual([]);
+    expect(prefsAfterClear.lockedCourses).toEqual(['CSE 100']);
+    expect(prefsAfterClear.excludedCourses).toEqual(['EART 10']);
+  });
+
+  it('PUT /api/users/:id and PUT /api/users/:id/preferences persist explicit empty lockedCourses and excludedCourses arrays alongside sessionExcludedCourses', async () => {
+    const putPrefsRes = await request(app)
+      .put(`/api/users/${userId}/preferences`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        targetTerm: 'Winter 2027',
+        targetCredits: 15,
+        lockedCourses: [],
+        excludedCourses: [],
+        sessionExcludedCourses: ['EART 10'],
+      });
+    expect(putPrefsRes.status).toBe(200);
+    expect(putPrefsRes.body.data.lockedCourses).toEqual([]);
+    expect(putPrefsRes.body.data.excludedCourses).toEqual([]);
+    expect(putPrefsRes.body.data.sessionExcludedCourses).toEqual(['EART 10']);
+
+    const putProfileRes = await request(app)
+      .put(`/api/users/${userId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        preferences: {
+          targetTerm: 'Winter 2027',
+          targetCredits: 15,
+          lockedCourses: [],
+          excludedCourses: [],
+          sessionExcludedCourses: ['EART 10'],
+        },
+      });
+    expect(putProfileRes.status).toBe(200);
+    const saved = JSON.parse(userQueries.findById(userId)!.preferences!);
+    expect(saved.lockedCourses).toEqual([]);
+    expect(saved.excludedCourses).toEqual([]);
+    expect(saved.sessionExcludedCourses).toEqual(['EART 10']);
+  });
 });

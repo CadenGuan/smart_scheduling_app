@@ -4,6 +4,7 @@ import { userQueries } from '../db/queries/userQueries.js';
 import { sessionQueries } from '../db/queries/sessionQueries.js';
 import { progressQueries } from '../db/queries/progressQueries.js';
 import { settingsQueries } from '../db/queries/settingsQueries.js';
+import { SyncEngineService } from './syncEngine.service.js';
 import { TokenService } from './token.service.js';
 import { config } from '../config.js';
 
@@ -150,8 +151,9 @@ export class GoogleAuthService {
       expiresAt
     );
 
-    // Mark Google connected without auto-syncing; syncing requires clicking Sync Now.
+    // Update settings and trigger background sync
     settingsQueries.updateGoogleConnection(userId!, true);
+    SyncEngineService.triggerBackgroundSync(userId!);
 
     const token = TokenService.generateSessionToken({
       userId: userId!,
@@ -254,8 +256,9 @@ export class GoogleAuthService {
       new Date(Date.now() + 3600 * 1000).toISOString()
     );
 
-    // Mark Google connected without auto-syncing; syncing requires clicking Sync Now.
+    // Update settings and trigger background sync
     settingsQueries.updateGoogleConnection(userId!, true);
+    SyncEngineService.triggerBackgroundSync(userId!);
 
     const token = TokenService.generateSessionToken({
       userId: userId!,

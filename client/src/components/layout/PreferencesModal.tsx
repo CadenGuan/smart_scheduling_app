@@ -53,6 +53,8 @@ interface PreferencesModalState {
   maxBackToBackHours: number;
   desiredGeCount: number;
   preferredTimeGapMinutes: number | null;
+  lockedCourses: string[];
+  excludedCourses: string[];
   validationError: string | null;
   isSaving: boolean;
   isExportingSettings: boolean;
@@ -77,6 +79,8 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       maxBackToBackHours: pref.maxBackToBackHours ?? 3,
       desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
       preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
+      lockedCourses: Array.isArray(pref.lockedCourses) ? [...pref.lockedCourses] : [],
+      excludedCourses: Array.isArray(pref.excludedCourses) ? [...pref.excludedCourses] : [],
       validationError: null,
       isSaving: false,
       isExportingSettings: false,
@@ -101,10 +105,24 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
         maxBackToBackHours: pref.maxBackToBackHours ?? 3,
         desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
         preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
+        lockedCourses: Array.isArray(pref.lockedCourses) ? [...pref.lockedCourses] : [],
+        excludedCourses: Array.isArray(pref.excludedCourses) ? [...pref.excludedCourses] : [],
         validationError: null,
       });
     }
   }
+
+  handleRemoveLockedCourse = (course: string): void => {
+    this.safeSetState({
+      lockedCourses: this.state.lockedCourses.filter((c) => c !== course),
+    });
+  };
+
+  handleRemoveExcludedCourse = (course: string): void => {
+    this.safeSetState({
+      excludedCourses: this.state.excludedCourses.filter((c) => c !== course),
+    });
+  };
 
   handleDayToggle = (day: Day): void => {
     const current = [...this.state.preferredFreeDays];
@@ -174,6 +192,17 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       maxBackToBackHours: this.state.maxBackToBackHours,
       desiredGeCount: allGesCompleted ? 0 : this.state.desiredGeCount,
       preferredTimeGapMinutes: this.state.preferredTimeGapMinutes,
+      ...(Array.isArray(this.props.user?.preferences?.lockedCourses) ||
+      this.state.lockedCourses.length > 0
+        ? { lockedCourses: this.state.lockedCourses }
+        : {}),
+      ...(Array.isArray(this.props.user?.preferences?.excludedCourses) ||
+      this.state.excludedCourses.length > 0
+        ? { excludedCourses: this.state.excludedCourses }
+        : {}),
+      ...(Array.isArray(this.props.user?.preferences?.sessionExcludedCourses)
+        ? { sessionExcludedCourses: this.props.user?.preferences?.sessionExcludedCourses }
+        : {}),
     };
 
     // Shared Zod validation
@@ -223,6 +252,8 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       maxBackToBackHours,
       desiredGeCount,
       preferredTimeGapMinutes,
+      lockedCourses,
+      excludedCourses,
       validationError,
       isSaving,
       isExportingSettings,
@@ -531,6 +562,70 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
                     </div>
                   </>
                 )}
+              </div>
+            </div>
+
+            {/* Section 4: Course Locks & Permanent Exclusions */}
+            <div className="space-y-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Course Constraints
+              </h3>
+              <div className="space-y-3">
+                <div>
+                  <span className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Pinned Courses
+                  </span>
+                  {lockedCourses.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {lockedCourses.map((course) => (
+                        <span
+                          key={course}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#E0F7FA] text-[#007a96] border border-[#b2ebf2]"
+                        >
+                          {course}
+                          <button
+                            type="button"
+                            aria-label={`Remove pinned course ${course}`}
+                            onClick={() => this.handleRemoveLockedCourse(course)}
+                            className="hover:text-slate-900 font-bold leading-none"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400">None pinned</p>
+                  )}
+                </div>
+
+                <div>
+                  <span className="block text-sm font-semibold text-slate-700 mb-1.5">
+                    Never Take Courses
+                  </span>
+                  {excludedCourses.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {excludedCourses.map((course) => (
+                        <span
+                          key={course}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200"
+                        >
+                          {course}
+                          <button
+                            type="button"
+                            aria-label={`Remove excluded course ${course}`}
+                            onClick={() => this.handleRemoveExcludedCourse(course)}
+                            className="hover:text-rose-950 font-bold leading-none"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400">None excluded</p>
+                  )}
+                </div>
               </div>
             </div>
 

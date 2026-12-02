@@ -941,3 +941,312 @@ class TestUs2T1ConstraintsAndLexicographicSolver(unittest.TestCase):
         )
         self.assertEqual(res_done["status"], "INFEASIBLE")
         self.assertIn("already marked as completed", res_done["reason"])
+
+    def test_scores_allocated_strictly_to_selected_major_five_groups(self):
+        """Scores belong only to LOWER/UPPER/COMPREHENSIVE/DC/ELECTIVES of the selected major (0 otherwise)."""
+        # Two 2-credit non-major courses (ART 10 + MUSC 10) vs one 4-credit CS elective/major course
+        # vs one 5-credit unrelated BIOE 20C. With non-major score == 0, non-major pairings do not
+        # accrue 10+10=20 over a single 4-credit non-major course or beat selected major depth.
+        catalog = [
+            {
+                "course_code": "CSE 140",
+                "section": "01",
+                "title": "Artificial Intelligence",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "SOCY 10",
+                "section": "01",
+                "title": "Issues and Problems",
+                "credits": 2,
+                "days": "M",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "ART 10D",
+                "section": "01",
+                "title": "2D Sculpture",
+                "credits": 2,
+                "days": "W",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+            },
+        ]
+        res = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=[],
+            preferences={"targetCredits": 5, "desiredGeCount": 0},
+            chat_context={"major": "Computer Science B.S."},
+        )
+        self.assertEqual(res["status"], "OPTIMAL")
+        self.assertEqual([c["code"] for c in res["proposedCourses"]], ["CSE 140"])
+
+        # For an unrelated major (e.g. Agroecology B.A.), CSE 140 receives 0 group score
+        res_other_major = solve_schedule(
+            catalog=[
+                catalog[0],
+                {
+                    "course_code": "ENVS 23",
+                    "section": "01",
+                    "title": "Physical and Chemical Environment",
+                    "credits": 5,
+                    "days": "Tu,Th",
+                    "start_time": "09:50",
+                    "end_time": "11:25",
+                    "section_type": "LECTURE",
+                },
+            ],
+            dag={},
+            completed_courses=[],
+            preferences={"targetCredits": 5, "desiredGeCount": 0},
+            chat_context={"major": "Agroecology B.A."},
+        )
+        self.assertEqual(res_other_major["status"], "OPTIMAL")
+        self.assertEqual([c["code"] for c in res_other_major["proposedCourses"]], ["ENVS 23"])
+
+    def test_concurrent_lab_rule_forces_coreq_lab_with_parent(self):
+        """Rule 5: Selecting CSE 100 forces concurrent CSE 100L when CSE 100L is not yet completed."""
+        catalog = [
+            {
+                "course_code": "CSE 100",
+                "section": "01",
+                "title": "Logic Design",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12. Concurrent enrollment in CSE 100L is required.",
+            },
+            {
+                "course_code": "CSE 100L",
+                "section": "01",
+                "title": "Logic Design Lab",
+                "credits": 2,
+                "days": "M",
+                "start_time": "12:00",
+                "end_time": "15:00",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12; previous or concurrent enrollment in CSE 100 is required.",
+            },
+            {
+                "course_code": "CSE 30",
+                "section": "01",
+                "title": "Programming Abstractions",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "08:00",
+                "end_time": "09:05",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+        ]
+        res = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=["CSE 12"],
+            preferences={"targetCredits": 15, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 100"], "major": "Computer Science B.S."},
+        )
+        self.assertEqual(res["status"], "OPTIMAL")
+        codes = {c["code"] for c in res["proposedCourses"]}
+        self.assertIn("CSE 100", codes)
+        self.assertIn("CSE 100L", codes)
+        self.assertGreaterEqual(res["totalCredits"], 7)
+
+    def test_credit_limit_and_time_conflict_diagnostics(self):
+        """Rule 4 & Time Conflicts: hard credit cap and overlapping required courses fail with clear reasons."""
+        catalog = [
+            {
+                "course_code": "CSE 100",
+                "section": "01",
+                "title": "Logic Design",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12. Concurrent enrollment in CSE 100L is required.",
+            },
+            {
+                "course_code": "CSE 100L",
+                "section": "01",
+                "title": "Logic Design Lab",
+                "credits": 2,
+                "days": "M",
+                "start_time": "12:00",
+                "end_time": "15:00",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12; previous or concurrent enrollment in CSE 100 is required.",
+            },
+            {
+                "course_code": "CSE 101",
+                "section": "01",
+                "title": "Algorithms",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:40",
+                "end_time": "11:45",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+            {
+                "course_code": "MATH 19B",
+                "section": "01",
+                "title": "Calculus",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "13:20",
+                "end_time": "14:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+            {
+                "course_code": "HIS 80X",
+                "section": "01",
+                "title": "Civil Rights",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "13:20",
+                "end_time": "14:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+        ]
+        # CSE 100 (5+2=7) + CSE 101 (5) + MATH 19B (5) = 17 > 15
+        res_credit = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=["CSE 12"],
+            preferences={"targetCredits": 15, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 100", "CSE 101", "MATH 19B"]},
+        )
+        self.assertEqual(res_credit["status"], "INFEASIBLE")
+        self.assertIn("15-credit limit", res_credit["reason"])
+
+        # MATH 19B and HIS 80X share M,W,F 13:20-14:25
+        res_conflict = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=[],
+            preferences={"targetCredits": 15, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["MATH 19B", "HIS 80X"]},
+        )
+        self.assertEqual(res_conflict["status"], "INFEASIBLE")
+        self.assertIn("Time conflict:", res_conflict["reason"])
+        self.assertIn("MATH 19B", res_conflict["reason"])
+        self.assertIn("HIS 80X", res_conflict["reason"])
+
+    def test_excluded_courses_filtering_replace_and_fresh_generation(self):
+        """US-2-T-2 Scenarios 3 & 4: excludedCourses ban alternatives deterministically and reset cleanly."""
+        catalog = [
+            {
+                "course_code": "CSE 30",
+                "section": "01",
+                "title": "Programming Abstractions",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+            {
+                "course_code": "CSE 40",
+                "section": "01",
+                "title": "Machine Learning Basics",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+                "raw_prereqs": "",
+            },
+            {
+                "course_code": "CSE 100",
+                "section": "01",
+                "title": "Logic Design",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:40",
+                "end_time": "11:45",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12. Concurrent enrollment in CSE 100L is required.",
+            },
+            {
+                "course_code": "CSE 100L",
+                "section": "01",
+                "title": "Logic Design Lab",
+                "credits": 2,
+                "days": "M",
+                "start_time": "13:00",
+                "end_time": "16:00",
+                "section_type": "LECTURE",
+                "raw_prereqs": "CSE 12; previous or concurrent enrollment in CSE 100 is required.",
+            },
+        ]
+        # Baseline picks CSE 30 (lower-division 1000 with higher score vs non-CS) when nothing excluded
+        res_base = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=["CSE 12"],
+            preferences={"targetCredits": 12, "desiredGeCount": 0},
+            chat_context={
+                "groupScores": {"CSE 30": 1000, "CSE 40": 800, "CSE 100": 1000, "CSE 100L": 1000}
+            },
+        )
+        self.assertEqual(res_base["status"], "OPTIMAL")
+        self.assertIn("CSE 30", {c["code"] for c in res_base["proposedCourses"]})
+
+        # Scenario 3: Replace CSE 30 with another course (exclude CSE 30) -> picks CSE 40 + CSE 100/L
+        res_rep = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=["CSE 12"],
+            preferences={"targetCredits": 12, "desiredGeCount": 0},
+            chat_context={
+                "excludedCourses": ["CSE 30"],
+                "requiredCourses": ["CSE 100"],
+                "groupScores": {"CSE 30": 1000, "CSE 40": 800, "CSE 100": 1000, "CSE 100L": 1000},
+            },
+        )
+        self.assertEqual(res_rep["status"], "OPTIMAL")
+        rep_codes = {c["code"] for c in res_rep["proposedCourses"]}
+        self.assertNotIn("CSE 30", rep_codes)
+        self.assertEqual(rep_codes, {"CSE 100", "CSE 100L", "CSE 40"})
+
+        # Scenario 4: Fresh schedule clears session exclusions while retaining locked CSE 100 -> CSE 30 returns
+        res_fresh = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=["CSE 12"],
+            preferences={"targetCredits": 12, "desiredGeCount": 0},
+            chat_context={
+                "excludedCourses": [],
+                "requiredCourses": ["CSE 100"],
+                "groupScores": {"CSE 30": 1000, "CSE 40": 800, "CSE 100": 1000, "CSE 100L": 1000},
+            },
+        )
+        self.assertEqual(res_fresh["status"], "OPTIMAL")
+        self.assertEqual(
+            {c["code"] for c in res_fresh["proposedCourses"]}, {"CSE 100", "CSE 100L", "CSE 30"}
+        )
+
+        # Contradictory requiredCourses + excludedCourses fails INFEASIBLE clearly
+        res_contra = solve_schedule(
+            catalog=catalog,
+            dag={},
+            completed_courses=[],
+            preferences={"targetCredits": 12, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 30"], "excludedCourses": ["CSE 30"]},
+        )
+        self.assertEqual(res_contra["status"], "INFEASIBLE")
+        self.assertIn("CSE 30", res_contra["reason"])

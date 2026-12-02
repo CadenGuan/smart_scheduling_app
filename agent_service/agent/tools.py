@@ -133,57 +133,13 @@ def find_courses(
         results.append(course_copy)
 
     if not results and q:
+        from .catalog_dao import db_row_to_calendar_event
         from .catalog_dao import get_course_details as dao_get_details
 
         try:
-            db_rows = dao_get_details(course_code=q)
-            day_map = {
-                "M": "Monday",
-                "Tu": "Tuesday",
-                "W": "Wednesday",
-                "Th": "Thursday",
-                "F": "Friday",
-                "Sa": "Saturday",
-                "Su": "Sunday",
-            }
-            for r in db_rows:
+            for r in dao_get_details(course_code=q):
                 if r.get("section_type") == "LECTURE":
-                    code_val = r.get("course_code") or q.upper()
-                    sec_val = r.get("section") or "01"
-                    days_raw = r.get("days") or ""
-                    days_tokens = [d.strip() for d in days_raw.split(",") if d.strip()]
-                    full_days = [day_map.get(d, d) for d in days_tokens if day_map.get(d, d)]
-                    num_match = re.search(r"\d+", code_val)
-                    num = int(num_match.group(0)) if num_match else 100
-                    lvl = "LOWER" if num < 100 else ("UPPER" if num < 200 else "CAPSTONE")
-                    dept_val = code_val.split()[0] if code_val else "OTHER"
-                    cid = f"{code_val.lower().replace(' ', '-')}-{sec_val}"
-                    title_val = r.get("title") or code_val
-                    disp_title = (
-                        title_val if title_val.startswith(code_val) else f"{code_val}: {title_val}"
-                    )
-                    results.append(
-                        {
-                            "id": cid,
-                            "code": code_val,
-                            "title": disp_title,
-                            "department": dept_val,
-                            "level": lvl,
-                            "type": "MAJOR",
-                            "instructor": r.get("instructor") or "Staff",
-                            "location": r.get("room") or "TBA",
-                            "days": full_days,
-                            "startTime": r.get("start_time") or "10:00",
-                            "endTime": r.get("end_time") or "11:05",
-                            "color": "#00B4DB",
-                            "credits": r.get("credits") or 5,
-                            "term": term or "Winter 2027",
-                            "ge": r.get("ge"),
-                            "description": r.get("description") or f"{code_val} course offering.",
-                            "startDate": "2027-01-04",
-                            "endDate": "2027-03-19",
-                        }
-                    )
+                    results.append(db_row_to_calendar_event(r, term=term or "Winter 2027"))
         except Exception:
             pass
 
@@ -419,16 +375,35 @@ def audit_degree_progress_tool(query: str = "") -> str:
     return json.dumps(audit)
 
 
-@tool
-def update_schedule_preferences(
+def _normalize_course_codes(raw_courses: Optional[List[str]]) -> List[str]:
+    cleaned: List[str] = []
+    for raw in raw_courses or []:
+        m = re.match(r"^\s*([A-Za-z]{2,5})\s*(\d+[A-Za-z]*)\s*$", str(raw or ""))
+        norm = f"{m.group(1).upper()} {m.group(2).upper()}" if m else str(raw or "").strip().upper()
+        if norm and norm not in cleaned:
+            cleaned.append(norm)
+    return cleaned
+
+
+def _apply_preference_updates(
     target_credits: Optional[int] = None,
     target_term: Optional[str] = None,
     preferred_free_days: Optional[List[str]] = None,
     earliest_start_time: Optional[str] = None,
     latest_end_time: Optional[str] = None,
     max_back_to_back_hours: Optional[int] = None,
+    locked_courses: Optional[List[str]] = None,
+    add_locked_courses: Optional[List[str]] = None,
+    remove_locked_courses: Optional[List[str]] = None,
+    clear_locked_courses: Optional[bool] = None,
+    session_excluded_courses: Optional[List[str]] = None,
+    add_session_excluded_courses: Optional[List[str]] = None,
+    remove_session_excluded_courses: Optional[List[str]] = None,
+    clear_session_excluded_courses: Optional[bool] = None,
+    excluded_courses: Optional[List[str]] = None,
+    add_excluded_courses: Optional[List[str]] = None,
+    remove_excluded_courses: Optional[List[str]] = None,
 ) -> str:
-    """Action tool that modifies the student's scheduling preferences. Pass ONLY the fields the student asked to change; omitted fields are left as they are. Changing target_credits or target_term (e.g. "Spring 2027") clears the current schedule, so propose replacement courses in the same reply."""
     updates: Dict[str, Any] = {}
     if target_credits is not None:
         updates["targetCredits"] = target_credits
@@ -443,12 +418,194 @@ def update_schedule_preferences(
     if max_back_to_back_hours is not None:
         updates["maxBackToBackHours"] = max_back_to_back_hours
 
-    return json.dumps(
-        {
-            "status": "PREFERENCES_UPDATED" if updates else "NO_CHANGES",
-            "action": "UPDATE_PREFERENCES",
-            "updates": updates,
-        }
+    prefs = _active_context.setdefault("preferences", {})
+    current_locked = _normalize_course_codes(prefs.get("lockedCourses"))
+    current_sess_excl = _normalize_course_codes(prefs.get("sessionExcludedCourses"))
+    current_perm_excl = _normalize_course_codes(prefs.get("excludedCourses"))
+
+    touched_locked = False
+    touched_sess_excl = False
+    touched_perm_excl = False
+    cleared_sess: List[str] = []
+
+    if locked_courses is not None:
+        current_locked = _normalize_course_codes(locked_courses)
+        touched_locked = True
+    if clear_locked_courses:
+        current_locked = []
+        touched_locked = True
+    if remove_locked_courses:
+        remove_set = set(_normalize_course_codes(remove_locked_courses))
+        current_locked = [c for c in current_locked if c not in remove_set]
+        touched_locked = True
+
+    if session_excluded_courses is not None:
+        current_sess_excl = _normalize_course_codes(session_excluded_courses)
+        touched_sess_excl = True
+    if clear_session_excluded_courses:
+        cleared_sess = list(current_sess_excl)
+        current_sess_excl = []
+        touched_sess_excl = True
+    if remove_session_excluded_courses:
+        remove_set = set(_normalize_course_codes(remove_session_excluded_courses))
+        current_sess_excl = [c for c in current_sess_excl if c not in remove_set]
+        touched_sess_excl = True
+
+    if excluded_courses is not None:
+        current_perm_excl = _normalize_course_codes(excluded_courses)
+        touched_perm_excl = True
+    if remove_excluded_courses:
+        remove_set = set(_normalize_course_codes(remove_excluded_courses))
+        current_perm_excl = [c for c in current_perm_excl if c not in remove_set]
+        touched_perm_excl = True
+
+    # Apply exclusions first, removing any newly excluded course from lockedCourses
+    if add_session_excluded_courses:
+        touched_sess_excl = True
+        for c in _normalize_course_codes(add_session_excluded_courses):
+            if c not in current_sess_excl:
+                current_sess_excl.append(c)
+            if c in current_locked:
+                current_locked = [lc for lc in current_locked if lc != c]
+                touched_locked = True
+
+    if add_excluded_courses:
+        touched_perm_excl = True
+        for c in _normalize_course_codes(add_excluded_courses):
+            if c not in current_perm_excl:
+                current_perm_excl.append(c)
+            if c in current_locked:
+                current_locked = [lc for lc in current_locked if lc != c]
+                touched_locked = True
+            if c in current_sess_excl:
+                current_sess_excl = [sc for sc in current_sess_excl if sc != c]
+                touched_sess_excl = True
+
+    # Apply additions/explicit locks: latest user intent overrides prior exclusions
+    if add_locked_courses:
+        touched_locked = True
+        for c in _normalize_course_codes(add_locked_courses):
+            if c not in current_locked:
+                current_locked.append(c)
+    if locked_courses is not None or add_locked_courses:
+        locked_set = set(current_locked)
+        if any(c in locked_set for c in current_sess_excl):
+            current_sess_excl = [c for c in current_sess_excl if c not in locked_set]
+            touched_sess_excl = True
+        if any(c in locked_set for c in current_perm_excl):
+            current_perm_excl = [c for c in current_perm_excl if c not in locked_set]
+            touched_perm_excl = True
+
+    if touched_locked:
+        updates["lockedCourses"] = current_locked
+    if touched_sess_excl:
+        updates["sessionExcludedCourses"] = current_sess_excl
+    if touched_perm_excl:
+        updates["excludedCourses"] = current_perm_excl
+
+    if updates:
+        prefs.update(updates)
+
+    payload: Dict[str, Any] = {
+        "status": "PREFERENCES_UPDATED" if updates else "NO_CHANGES",
+        "action": "UPDATE_PREFERENCES",
+        "updates": updates,
+    }
+    if clear_session_excluded_courses and cleared_sess:
+        payload["clearedSessionExcludedCourses"] = cleared_sess
+    return json.dumps(payload)
+
+
+@tool
+def update_preferences(
+    target_credits: Optional[int] = None,
+    target_term: Optional[str] = None,
+    preferred_free_days: Optional[List[str]] = None,
+    earliest_start_time: Optional[str] = None,
+    latest_end_time: Optional[str] = None,
+    max_back_to_back_hours: Optional[int] = None,
+    locked_courses: Optional[List[str]] = None,
+    add_locked_courses: Optional[List[str]] = None,
+    remove_locked_courses: Optional[List[str]] = None,
+    clear_locked_courses: Optional[bool] = None,
+    session_excluded_courses: Optional[List[str]] = None,
+    add_session_excluded_courses: Optional[List[str]] = None,
+    remove_session_excluded_courses: Optional[List[str]] = None,
+    clear_session_excluded_courses: Optional[bool] = None,
+    excluded_courses: Optional[List[str]] = None,
+    add_excluded_courses: Optional[List[str]] = None,
+    remove_excluded_courses: Optional[List[str]] = None,
+) -> str:
+    """
+    Persists scheduling preferences, mandatory `locked_courses`, temporary `session_excluded_courses`,
+    and permanent `excluded_courses` in the student's profile.
+    - "I want to take A": pass `add_locked_courses=["A"]`.
+    - "Replace A with B": pass `add_session_excluded_courses=["A"], add_locked_courses=["B"]`.
+    - "Replace A with another course" / "Remove A": pass `add_session_excluded_courses=["A"]`.
+    - "I never want to take A": pass `add_excluded_courses=["A"]`.
+    - "Generate a new schedule": pass `clear_session_excluded_courses=True`.
+    Then run `solve_schedule_tool`.
+    """
+    return _apply_preference_updates(
+        target_credits=target_credits,
+        target_term=target_term,
+        preferred_free_days=preferred_free_days,
+        earliest_start_time=earliest_start_time,
+        latest_end_time=latest_end_time,
+        max_back_to_back_hours=max_back_to_back_hours,
+        locked_courses=locked_courses,
+        add_locked_courses=add_locked_courses,
+        remove_locked_courses=remove_locked_courses,
+        clear_locked_courses=clear_locked_courses,
+        session_excluded_courses=session_excluded_courses,
+        add_session_excluded_courses=add_session_excluded_courses,
+        remove_session_excluded_courses=remove_session_excluded_courses,
+        clear_session_excluded_courses=clear_session_excluded_courses,
+        excluded_courses=excluded_courses,
+        add_excluded_courses=add_excluded_courses,
+        remove_excluded_courses=remove_excluded_courses,
+    )
+
+
+@tool
+def update_schedule_preferences(
+    target_credits: Optional[int] = None,
+    target_term: Optional[str] = None,
+    preferred_free_days: Optional[List[str]] = None,
+    earliest_start_time: Optional[str] = None,
+    latest_end_time: Optional[str] = None,
+    max_back_to_back_hours: Optional[int] = None,
+    locked_courses: Optional[List[str]] = None,
+    add_locked_courses: Optional[List[str]] = None,
+    remove_locked_courses: Optional[List[str]] = None,
+    clear_locked_courses: Optional[bool] = None,
+    session_excluded_courses: Optional[List[str]] = None,
+    add_session_excluded_courses: Optional[List[str]] = None,
+    remove_session_excluded_courses: Optional[List[str]] = None,
+    clear_session_excluded_courses: Optional[bool] = None,
+    excluded_courses: Optional[List[str]] = None,
+    add_excluded_courses: Optional[List[str]] = None,
+    remove_excluded_courses: Optional[List[str]] = None,
+) -> str:
+    """Action tool that modifies the student's scheduling preferences (including locked and excluded courses). Pass ONLY the fields the student asked to change; omitted fields are left as they are."""
+    return _apply_preference_updates(
+        target_credits=target_credits,
+        target_term=target_term,
+        preferred_free_days=preferred_free_days,
+        earliest_start_time=earliest_start_time,
+        latest_end_time=latest_end_time,
+        max_back_to_back_hours=max_back_to_back_hours,
+        locked_courses=locked_courses,
+        add_locked_courses=add_locked_courses,
+        remove_locked_courses=remove_locked_courses,
+        clear_locked_courses=clear_locked_courses,
+        session_excluded_courses=session_excluded_courses,
+        add_session_excluded_courses=add_session_excluded_courses,
+        remove_session_excluded_courses=remove_session_excluded_courses,
+        clear_session_excluded_courses=clear_session_excluded_courses,
+        excluded_courses=excluded_courses,
+        add_excluded_courses=add_excluded_courses,
+        remove_excluded_courses=remove_excluded_courses,
     )
 
 
@@ -625,6 +782,19 @@ def search_course_catalog(
     query: str = "", term: str = "Winter 2027", department: str = "", ge_type: str = ""
 ) -> str:
     """Searches the official UCSC course catalog by query keyword, term, department code, or GE requirement category."""
+    clean_term = (term or "Winter 2027").strip().lower()
+    if not clean_term or "winter" in clean_term:
+        from .catalog_dao import search_courses_in_catalog
+
+        db_matches = search_courses_in_catalog(
+            query=query, department=department, ge_type=ge_type, term=term or "Winter 2027"
+        )
+        if db_matches:
+            return json.dumps(db_matches)
+        # If Winter 2027 catalog DB is populated and a specific filter/query matched nothing,
+        # return [] rather than stale mock courses that fail create_class_event.
+        if search_courses_in_catalog(limit=1):
+            return json.dumps([])
     matches = find_courses(query=query, term=term, department=department, ge_type=ge_type)
     return json.dumps(matches)
 
@@ -950,6 +1120,12 @@ def solve_schedule_tool(
     ]
     raw_ge_status = prefs.get("geStatus")
     ge_status: Dict[str, Any] = raw_ge_status if isinstance(raw_ge_status, dict) else {}
+    merged_required = _normalize_course_codes(
+        list(prefs.get("lockedCourses") or []) + list(required_courses or [])
+    )
+    excluded_courses = _normalize_course_codes(
+        list(prefs.get("sessionExcludedCourses") or []) + list(prefs.get("excludedCourses") or [])
+    )
     result = solve_schedule(
         catalog=load_catalog_for_solver(),
         completed_courses=merged_completed,
@@ -957,7 +1133,8 @@ def solve_schedule_tool(
         busy_blocks=busy_blocks,
         chat_context={
             "major": student.get("major", ""),
-            "requiredCourses": list(required_courses or []),
+            "requiredCourses": merged_required,
+            "excludedCourses": excluded_courses,
             "desiredGeCount": prefs.get("desiredGeCount", 1),
             "remainingGes": ge_status.get("remaining"),
             "preferredGapMinutes": prefs.get("preferredTimeGapMinutes"),
@@ -995,6 +1172,7 @@ def get_inspection_tools():
         find_prerequisite_path,
         assess_drop_impact,
         audit_degree_progress_tool,
+        update_preferences,
         update_schedule_preferences,
         search_course_catalog,
         search_ge_courses_tool,
@@ -1004,8 +1182,6 @@ def get_inspection_tools():
         get_course_time,
         get_academic_calendar,
         check_course_prerequisites,
-        create_class_event,
-        delete_class_event,
         list_google_events,
         find_free_time,
         solve_schedule_tool,

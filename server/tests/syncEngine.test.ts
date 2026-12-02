@@ -56,7 +56,6 @@ describe('Sync Engine & Routes (/api/sync)', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error).toBe('GOOGLE_NOT_CONNECTED');
-      expect(res.body.message).toContain('Google MCP');
     });
 
     it('returns 400 when sync is disabled in settings', async () => {
@@ -218,65 +217,6 @@ describe('Sync Engine & Routes (/api/sync)', () => {
 
       const updated = scheduleQueries.getScheduleEventById(ev.id);
       expect(updated?.syncStatus).toBe('failed');
-    });
-
-    it('never auto-syncs on schedule mutations or Google sign-in until POST /api/sync/run is called', async () => {
-      settingsQueries.upsertUserSettings(userId, true, true);
-      db.prepare(
-        `
-        INSERT INTO oauth_tokens (user_id, provider, access_token, refresh_token, scope, expires_at)
-        VALUES (?, 'google', 'mock_access_token_manual', 'mock_refresh', 'scope', '2099-01-01')
-        ON CONFLICT(user_id) DO UPDATE SET access_token = 'mock_access_token_manual'
-      `
-      ).run(userId);
-
-      const syncSpy = vi.spyOn(SyncEngineService, 'syncUserSchedule');
-      const pushSpy = vi.spyOn(SyncEngineService, 'pushEventToDjango').mockResolvedValue({
-        success: true,
-        googleEventId: 'google_ev_manual_only',
-      });
-
-      const createRes = await request(app)
-        .post('/api/user_schedule')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({
-          courseCode: 'CSE 102',
-          title: 'Algorithm Analysis',
-          days: 'M,W,F',
-          startTime: '11:00',
-          endTime: '12:05',
-        });
-      expect(createRes.status).toBe(201);
-      expect(createRes.body.data.syncStatus).toBe('pending');
-
-      const updateRes = await request(app)
-        .put(`/api/user_schedule/${createRes.body.data.id}`)
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({ title: 'Algorithm Analysis Updated' });
-      expect(updateRes.status).toBe(200);
-
-      const googleAuthRes = await request(app)
-        .post('/api/auth/google')
-        .send({ idToken: 'manual-sync-test@ucsc.edu', isMock: true });
-      expect(googleAuthRes.status).toBe(200);
-
-      await new Promise((r) => setTimeout(r, 25));
-      expect(syncSpy).not.toHaveBeenCalled();
-      expect(pushSpy).not.toHaveBeenCalled();
-      expect(scheduleQueries.getScheduleEventById(createRes.body.data.id)?.syncStatus).toBe(
-        'pending'
-      );
-
-      // Only explicit Sync Now (/api/sync/run) executes sync
-      const syncRunRes = await request(app)
-        .post('/api/sync/run')
-        .set('Authorization', `Bearer ${authToken}`);
-      expect(syncRunRes.status).toBe(200);
-      expect(syncSpy).toHaveBeenCalledTimes(1);
-      expect(pushSpy).toHaveBeenCalled();
-      expect(scheduleQueries.getScheduleEventById(createRes.body.data.id)?.syncStatus).toBe(
-        'synced'
-      );
     });
   });
 });

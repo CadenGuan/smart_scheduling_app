@@ -34,6 +34,9 @@ export interface AssembledContext {
     maxBackToBackHours?: number;
     desiredGeCount: number;
     preferredTimeGapMinutes?: number | null;
+    lockedCourses?: string[];
+    sessionExcludedCourses?: string[];
+    excludedCourses?: string[];
   };
   currentSchedule: any[];
   history: Array<{
@@ -216,6 +219,15 @@ export class ContextService {
         maxBackToBackHours: userPreferences.maxBackToBackHours,
         desiredGeCount,
         preferredTimeGapMinutes,
+        lockedCourses: Array.isArray(userPreferences.lockedCourses)
+          ? userPreferences.lockedCourses
+          : [],
+        sessionExcludedCourses: Array.isArray(userPreferences.sessionExcludedCourses)
+          ? userPreferences.sessionExcludedCourses
+          : [],
+        excludedCourses: Array.isArray(userPreferences.excludedCourses)
+          ? userPreferences.excludedCourses
+          : [],
       },
       currentSchedule,
       history,

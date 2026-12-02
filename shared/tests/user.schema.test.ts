@@ -170,6 +170,23 @@ describe('User Schema Architectural Contract Tests [TESTING_GOLDEN_RULES.md Laye
         );
       }
     });
+
+    it('normalizes and deduplicates lockedCourses, sessionExcludedCourses, and excludedCourses and rejects blank items', () => {
+      const parsed = UserPreferencesSchema.parse({
+        lockedCourses: ['cse  30', 'CSE 30', '  math 19b '],
+        sessionExcludedCourses: ['eart 10', 'EART  10'],
+        excludedCourses: [],
+      });
+      expect(parsed.lockedCourses).toEqual(['CSE 30', 'MATH 19B']);
+      expect(parsed.sessionExcludedCourses).toEqual(['EART 10']);
+      expect(parsed.excludedCourses).toEqual([]);
+
+      expect(UserPreferencesSchema.safeParse({ lockedCourses: [''] }).success).toBe(false);
+      expect(UserPreferencesSchema.safeParse({ sessionExcludedCourses: ['   '] }).success).toBe(
+        false
+      );
+      expect(UserPreferencesSchema.safeParse({ excludedCourses: ['  '] }).success).toBe(false);
+    });
   });
 
   describe('UserProfileSchema & UpdateUserProfileSchema', () => {

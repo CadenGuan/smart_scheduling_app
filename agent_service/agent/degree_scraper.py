@@ -22,7 +22,6 @@ DEGREE_GROUP_SCORES: Dict[str, int] = {
     "COMPREHENSIVE": 600,
     "DC": 500,
     "ELECTIVES": 400,
-    "OTHER": 10,
 }
 
 _COURSE_CODE_RE = re.compile(r"\b([A-Z]{2,5})\s*(\d+[A-Z]*)\b")
@@ -140,8 +139,23 @@ def extract_degree_course_groups(
     }
 
 
+def _has_populated_groups(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    groups = entry.get("groups")
+    if isinstance(groups, dict) and any(
+        isinstance(groups.get(g), list) and len(groups.get(g, [])) > 0 for g in DEGREE_GROUP_SCORES
+    ):
+        return True
+    scores = entry.get("scores")
+    return isinstance(scores, dict) and len(scores) > 0
+
+
 def load_degree_course_scores(major: str, json_path: Optional[str] = None) -> Dict[str, int]:
-    """Loads {course_code: group_score} for the given major from degree_course_groups.json."""
+    """
+    Loads {course_code: group_score} strictly for LOWER_DIVISION, UPPER_DIVISION,
+    COMPREHENSIVE, DC, and ELECTIVES of the student's selected major.
+    """
     target = json_path or DEFAULT_DEGREE_GROUPS_PATH
     if not major or not os.path.exists(target):
         return {}
@@ -160,16 +174,45 @@ def load_degree_course_scores(major: str, json_path: Optional[str] = None) -> Di
             entry = val
             break
     if entry is None:
-        for key, val in data.items():
-            if major_norm in key.strip().lower() or key.strip().lower() in major_norm:
-                entry = val
-                break
+        candidates = [
+            (key.strip().lower(), val)
+            for key, val in data.items()
+            if _has_populated_groups(val)
+            and (major_norm in key.strip().lower() or key.strip().lower() in major_norm)
+        ]
+        if candidates:
+            candidates.sort(
+                key=lambda item: (
+                    item[0] == f"{major_norm} b.s.",
+                    item[0].startswith(major_norm),
+                    "b.s." in item[0],
+                ),
+                reverse=True,
+            )
+            entry = candidates[0][1]
     if not isinstance(entry, dict):
         return {}
+
+    groups = entry.get("groups")
+    if isinstance(groups, dict):
+        allocated: Dict[str, int] = {}
+        for group_key, tier_score in DEGREE_GROUP_SCORES.items():
+            for raw_code in groups.get(group_key) or []:
+                code = str(raw_code).strip().upper()
+                if code and tier_score > allocated.get(code, 0):
+                    allocated[code] = tier_score
+        if allocated:
+            return allocated
+
     raw_scores = entry.get("scores", {})
     if not isinstance(raw_scores, dict):
         return {}
-    return {str(k).strip().upper(): int(v) for k, v in raw_scores.items()}
+    valid_tier_values = set(DEGREE_GROUP_SCORES.values())
+    return {
+        str(k).strip().upper(): int(v)
+        for k, v in raw_scores.items()
+        if str(k).strip() and int(v) in valid_tier_values
+    }
 
 
 def extract_degree_links(

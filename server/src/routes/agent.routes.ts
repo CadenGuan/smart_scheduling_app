@@ -43,11 +43,38 @@ router.post(
     // 3. Query Django Agent Service
     const agentResult = await AgentService.queryAgent(prompt, context, sessionToken);
 
+    // Inspect solver execution upfront so failed locked-course additions aren't persisted
+    const solverCalls = (agentResult.toolCalls || []).filter(
+      (tc: any) => tc?.tool === 'solve_schedule_tool' || tc?.tool === 'solve_schedule'
+    );
+    const usedOrtoolsSolver = solverCalls.length > 0;
+    const parsedSolverCalls = solverCalls.map((tc: any) => {
+      let status: string | undefined;
+      try {
+        const parsedOut = typeof tc?.output === 'string' ? JSON.parse(tc.output) : tc?.output;
+        status = parsedOut?.status;
+      } catch {
+        // Ignore malformed solver output
+      }
+      return { tc, status };
+    });
+    const lastSuccessfulSolver = [...parsedSolverCalls]
+      .reverse()
+      .find((entry) => entry.status && entry.status !== 'INFEASIBLE');
+    const solverToolCall = lastSuccessfulSolver?.tc ?? solverCalls[solverCalls.length - 1];
+    const solverStatus =
+      lastSuccessfulSolver?.status ?? parsedSolverCalls[parsedSolverCalls.length - 1]?.status;
+
     // 3.5 Execute server-side actions triggered by agent tool calls
+    // If solver ran in this turn and ended INFEASIBLE, roll back ALL update_preferences changes.
     let schedulePivot: MacroPivotResult | undefined;
-    if (agentResult.toolCalls && Array.isArray(agentResult.toolCalls)) {
+    if (
+      agentResult.toolCalls &&
+      Array.isArray(agentResult.toolCalls) &&
+      !(usedOrtoolsSolver && solverStatus === 'INFEASIBLE')
+    ) {
       for (const tc of agentResult.toolCalls) {
-        if (tc.tool === 'update_schedule_preferences') {
+        if (tc.tool === 'update_preferences' || tc.tool === 'update_schedule_preferences') {
           try {
             const output = typeof tc.output === 'string' ? JSON.parse(tc.output) : tc.output;
             if (output && output.action === 'UPDATE_PREFERENCES' && output.updates) {
@@ -98,28 +125,15 @@ router.post(
 
     // 4.5 Compute calendar preview and persist if proposedCourses present (never clobber on INFEASIBLE)
     let preview;
-    const solverToolCall = agentResult.toolCalls?.find(
-      (tc: any) => tc?.tool === 'solve_schedule_tool'
-    );
-    const usedOrtoolsSolver = Boolean(solverToolCall);
-    let solverStatus: string | undefined;
-    if (solverToolCall?.output) {
-      try {
-        const parsedOut =
-          typeof solverToolCall.output === 'string'
-            ? JSON.parse(solverToolCall.output)
-            : solverToolCall.output;
-        solverStatus = parsedOut?.status;
-      } catch {
-        // Ignore malformed solver output
-      }
-    }
-    if (
-      usedOrtoolsSolver &&
-      solverStatus !== 'INFEASIBLE' &&
-      Array.isArray(solverToolCall?.args?.additional_completed_courses) &&
-      solverToolCall.args.additional_completed_courses.length > 0
-    ) {
+
+    const mergedCompletedArgs = parsedSolverCalls
+      .filter((entry) => entry.status !== 'INFEASIBLE')
+      .flatMap((entry) =>
+        Array.isArray(entry.tc?.args?.additional_completed_courses)
+          ? entry.tc.args.additional_completed_courses
+          : []
+      );
+    if (usedOrtoolsSolver && solverStatus !== 'INFEASIBLE' && mergedCompletedArgs.length > 0) {
       const existingUser = userQueries.findUserById(userId);
       if (existingUser) {
         let existingTaken: string[] = [];
@@ -130,7 +144,7 @@ router.post(
         }
         const mergedTaken = Array.from(
           new Set(
-            [...existingTaken, ...solverToolCall.args.additional_completed_courses]
+            [...existingTaken, ...mergedCompletedArgs]
               .map((c: any) => String(c).trim().toUpperCase())
               .filter(Boolean)
           )
@@ -291,6 +305,22 @@ router.delete(
     const userId = req.user!.userId;
     conversationQueries.deleteMessagesByUserId(userId);
     calendarQueries.deleteUserCalendarEvents(userId);
+
+    // Clear session-scoped course exclusions on Clear Chat while retaining lockedCourses and permanent excludedCourses
+    const existingUser = userQueries.findUserById(userId);
+    if (existingUser?.preferences) {
+      try {
+        const parsedPrefs = JSON.parse(existingUser.preferences);
+        if (parsedPrefs && typeof parsedPrefs === 'object') {
+          parsedPrefs.sessionExcludedCourses = [];
+          userQueries.updateUserProfile(userId, {
+            preferences: JSON.stringify(parsedPrefs),
+          });
+        }
+      } catch {
+        // Ignore malformed existing preferences JSON
+      }
+    }
 
     res.status(200).json({
       success: true,
