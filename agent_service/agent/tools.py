@@ -324,7 +324,9 @@ def set_tool_context(
         "preferences": preferences,
         "schedule": schedule,
         "session_token": session_token,
-        "node_api_url": node_api_url or os.environ.get("NODE_API_URL", "http://localhost:3001"),
+        # NODE_API_URL (deployment config) wins over the URL the Node server sends, which is
+        # http://localhost:<port> and only works when both run on the same host.
+        "node_api_url": os.environ.get("NODE_API_URL") or node_api_url or "http://localhost:3001",
     }
 
 
