@@ -39,6 +39,10 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/server ./server
 
+# Course catalog for /api/calendar/catalog-courses (completed-courses picker).
+# config.CATALOG_DB_PATH defaults to <repo>/agent_service/data/academic_catalog.db
+COPY agent_service/data/academic_catalog.db ./agent_service/data/academic_catalog.db
+
 EXPOSE 3001
 
 CMD ["node", "server/dist/index.js"]
