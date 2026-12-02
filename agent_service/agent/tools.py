@@ -916,16 +916,17 @@ def solve_schedule_tool(
     required_courses: Optional[List[str]] = None,
     ge_topic_scores: Optional[Dict[str, int]] = None,
     orientation_goal: str = "",
-    additional_completed_courses: Optional[List[str]] = None,
+    requested_electives: Optional[List[str]] = None,
+    required_courses: Optional[List[str]] = None,
+    extraneous_courses: Optional[List[str]] = None,
 ) -> str:
     """
     Runs the deterministic OR-Tools CP-SAT solver to compute a conflict-free schedule
-    respecting the student's degree groups, DAG depths, GE quota, time gaps, and calendar blocks.
-    Pass `additional_completed_courses` when a student states they have already completed courses
-    not yet saved in their profile (e.g. ["CSE 20"]).
+    respecting the student's major, class standing, preferences, and busy blocks.
     """
     from .schedule_solver import load_catalog_for_solver, solve_schedule
 
+    student = dict(_active_context.get("student", {}))
     prefs = dict(_active_context.get("preferences", {}))
     student = dict(_active_context.get("student", {}))
     if target_credits is not None:
@@ -948,22 +949,25 @@ def solve_schedule_tool(
     busy_blocks = [
         ev for ev in schedule if ev.get("isImported") or ev.get("type") == "GOOGLE_CALENDAR_BUSY"
     ]
-    raw_ge_status = prefs.get("geStatus")
-    ge_status: Dict[str, Any] = raw_ge_status if isinstance(raw_ge_status, dict) else {}
+    chat_ctx: Dict[str, Any] = {
+        "preferredGapMinutes": preferred_gap_minutes,
+        "orientationGoal": orientation_goal,
+        "major": student.get("major", ""),
+        "standing": student.get("standing", ""),
+    }
+    if requested_electives:
+        chat_ctx["requestedElectives"] = requested_electives
+    if required_courses:
+        chat_ctx["requiredCourses"] = required_courses
+    if extraneous_courses:
+        chat_ctx["extraneousCourses"] = extraneous_courses
+
     result = solve_schedule(
         catalog=load_catalog_for_solver(),
         completed_courses=merged_completed,
         preferences=prefs,
         busy_blocks=busy_blocks,
-        chat_context={
-            "major": student.get("major", ""),
-            "requiredCourses": list(required_courses or []),
-            "desiredGeCount": prefs.get("desiredGeCount", 1),
-            "remainingGes": ge_status.get("remaining"),
-            "preferredGapMinutes": prefs.get("preferredTimeGapMinutes"),
-            "geTopicScores": dict(ge_topic_scores or {}),
-            "orientationGoal": orientation_goal,
-        },
+        chat_context=chat_ctx,
     )
     return json.dumps(result)
 

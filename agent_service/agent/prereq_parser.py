@@ -137,9 +137,15 @@ def parse_prerequisite_text_rules(raw_text: str) -> Dict[str, Any]:
     if not raw_text or raw_text.strip().lower() in ("none", "n/a", "no prerequisite", "none."):
         return {"root_group": {"type": "AND", "courses": []}}
 
-    clean = _strip_boilerplate(raw_text)
-    if not clean or clean.lower() in ("none", "n/a", "no prerequisite"):
-        return {"root_group": {"type": "AND", "courses": []}}
+    clean = raw_text.replace("\xa0", " ").strip()
+    clean = re.sub(r"Antirequisite[s]?:.*$", "", clean, flags=re.I | re.S)
+    clean = re.sub(
+        r"Students\s+(?:cannot|may not)\s+(?:enroll|receive credit).*$",
+        "",
+        clean,
+        flags=re.I | re.S,
+    )
+    clean = re.sub(r"Credit\s+not\s+given.*$", "", clean, flags=re.I | re.S).strip()
 
     # Split major semicolon-separated clauses and keep explicit leading connectors
     raw_parts = [p.strip() for p in clean.split(";") if p.strip()]
