@@ -1,0 +1,13 @@
+# Builds the Express server image for Google Cloud Run.
+# The Dockerfile copies workspace files (package.json, shared/, server/, ...),
+# so the build context must be the repo root. Run from the repo root:
+#
+#   gcloud builds submit --config server/cloudbuild.yaml \
+#     --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT_ID/REPO/server .
+#
+# Note: omit --region; for the UCSC GCP project only the global build region works.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "$_IMAGE", "-f", "server/Dockerfile", "."]
+images: ["$_IMAGE"]
+timeout: 1200s
