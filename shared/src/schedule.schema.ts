@@ -39,6 +39,7 @@ export const CreateScheduleEventRequestSchema = z.object({
   startDate: z.string().optional().default('2027-01-04'),
   endDate: z.string().optional().default('2027-03-19'),
   isImported: z.boolean().optional().default(false),
+  enforceConstraints: z.boolean().optional(),
 });
 export type CreateScheduleEventDTO = z.infer<typeof CreateScheduleEventRequestSchema>;
 
@@ -50,6 +51,7 @@ export const UpdateScheduleEventRequestSchema = z.object({
   endTime: z.string().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
+  enforceConstraints: z.boolean().optional(),
 });
 export type UpdateScheduleEventDTO = z.infer<typeof UpdateScheduleEventRequestSchema>;
 

@@ -8,9 +8,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from ortools.sat.python import cp_model
 
 from .catalog_dao import DEFAULT_DB_PATH
-from .dag_solver import build_ucsc_cs_dag, is_eligible, load_course_dag
+from .dag_solver import (
+    build_ucsc_cs_dag,
+    calculate_dag_depth,
+    expand_completed_courses,
+    format_node_requirements,
+    get_unmet_requirement_clauses,
+    is_eligible,
+    load_course_dag,
+    strip_non_course_prereqs,
+)
+from .degree_scraper import DEGREE_GROUP_SCORES, load_degree_course_scores
 
-_COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\s+\d+[A-Z]?$")
+_COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\s+\d+[A-Z]*$")
 _LAB_CODE_RE = re.compile(r"^([A-Z]{2,5}\s+\d+)L$")
 
 _DAY_MAP: Dict[str, str] = {
@@ -162,38 +172,18 @@ def _to_calendar_event(
     }
 
 
-def _sanitize_dag_node(node: Any) -> Any:
-    """Strips non-course-code prose nodes from a prerequisite logic tree."""
-    if isinstance(node, str):
-        s = node.strip().upper()
-        return s if _COURSE_CODE_RE.match(s) else None
-    if isinstance(node, dict):
-        t = str(node.get("type", "")).upper()
-        if t == "COURSE":
-            c = str(node.get("course", "")).strip().upper()
-            return {"type": "COURSE", "course": c} if _COURSE_CODE_RE.match(c) else None
-        if t == "AND":
-            cleaned = [x for x in (_sanitize_dag_node(i) for i in node.get("courses", [])) if x]
-            return {"type": "AND", "courses": cleaned}
-        if t == "OR":
-            cleaned = [x for x in (_sanitize_dag_node(i) for i in node.get("options", [])) if x]
-            return {"type": "OR", "options": cleaned} if cleaned else None
-        if "root_group" in node:
-            return {"root_group": _sanitize_dag_node(node["root_group"])}
-    return node
-
-
 def _extract_prereq_codes(node: Any) -> set[str]:
+    clean_node = strip_non_course_prereqs(node)
     codes: set[str] = set()
-    if isinstance(node, str) and _COURSE_CODE_RE.match(node.strip().upper()):
-        codes.add(node.strip().upper())
-    elif isinstance(node, dict):
-        if "course" in node:
-            c = str(node["course"]).strip().upper()
+    if isinstance(clean_node, str) and _COURSE_CODE_RE.match(clean_node.strip().upper()):
+        codes.add(clean_node.strip().upper())
+    elif isinstance(clean_node, dict):
+        if "course" in clean_node:
+            c = str(clean_node["course"]).strip().upper()
             if _COURSE_CODE_RE.match(c):
                 codes.add(c)
         for key in ("courses", "options", "root_group"):
-            val = node.get(key)
+            val = clean_node.get(key)
             if isinstance(val, list):
                 for item in val:
                     codes.update(_extract_prereq_codes(item))
@@ -356,7 +346,7 @@ def _query_major_courses_from_chroma(major: str) -> set[str]:
 def _is_course_eligible_for_solver(
     code: str,
     dag: Dict[str, Any],
-    completed_set: set[str],
+    raw_completed_set: set[str],
     cs_graph: Any,
     use_cs_fallback: bool,
     standing: str = "",
@@ -373,10 +363,14 @@ def _is_course_eligible_for_solver(
 
     entry = dag.get(code)
     if entry is not None:
-        sanitized = _sanitize_dag_node(entry)
+        sanitized = strip_non_course_prereqs(entry)
         root = sanitized.get("root_group", sanitized) if isinstance(sanitized, dict) else sanitized
         if _extract_prereq_codes(root):
-            return is_eligible(root, completed_set)
+            if not is_eligible(root, effective_completed):
+                missing = get_unmet_requirement_clauses(root, effective_completed)
+                missing_text = "; ".join(missing) if missing else format_node_requirements(root)
+                return f"Missing prerequisite(s) for {code}: {missing_text}."
+            return None
     if use_cs_fallback and code in cs_graph:
         preds = list(cs_graph.predecessors(code))
         return all(p in completed_set for p in preds)
@@ -399,6 +393,35 @@ def solve_schedule(
     target_credits = int(prefs.get("targetCredits") or 15)
     term = str(prefs.get("targetTerm") or "Winter 2027")
     completed_set = {str(c).strip().upper() for c in (completed_courses or []) if str(c).strip()}
+    expanded_completed_set = expand_completed_courses(completed_set)
+
+    required_courses: List[str] = []
+    for c in ctx.get("requiredCourses") or []:
+        norm_c = str(c).strip().upper()
+        if norm_c and norm_c not in required_courses:
+            required_courses.append(norm_c)
+
+    major = str(ctx.get("major") or prefs.get("major") or "").strip()
+    custom_group_scores = ctx.get("groupScores")
+    if isinstance(custom_group_scores, dict):
+        group_scores: Dict[str, int] = {
+            str(k).strip().upper(): int(v) for k, v in custom_group_scores.items()
+        }
+    else:
+        group_scores = load_degree_course_scores(major)
+
+    raw_ge_topics = ctx.get("geTopicScores")
+    ge_topic_scores: Dict[str, int] = (
+        {str(k).strip().upper(): int(v) for k, v in raw_ge_topics.items()}
+        if isinstance(raw_ge_topics, dict)
+        else {}
+    )
+
+    earliest_min = _parse_minutes(prefs.get("earliestStartTime"))
+    latest_min = _parse_minutes(prefs.get("latestEndTime"))
+    free_days = {
+        d for raw_d in (prefs.get("preferredFreeDays") or []) for d in _parse_days([raw_d])
+    }
 
     requested_electives = {
         str(c).strip().upper() for c in (ctx.get("requestedElectives") or []) if str(c).strip()
@@ -424,7 +447,11 @@ def solve_schedule(
     explicit_allow = requested_electives | set(required_courses) | extraneous_courses
 
     raw_sections = _dedup_and_normalize_catalog(catalog)
-    sections = [
+    offered_lectures_by_code: set[str] = {
+        s["course_code"] for s in raw_sections if s["section_type"] == "LECTURE"
+    }
+
+    eligible_sections = [
         s
         for s in raw_sections
         if _is_course_eligible_for_solver(
@@ -453,13 +480,14 @@ def solve_schedule(
 
     model = cp_model.CpModel()
 
+    model = cp_model.CpModel()
     sec_vars: List[cp_model.IntVar] = []
     intervals_by_day: Dict[str, List[cp_model.IntervalVar]] = {}
     lectures_by_course: Dict[str, List[int]] = {}
     discussions_by_course: Dict[str, List[int]] = {}
 
     for idx, sec in enumerate(sections):
-        var = model.new_bool_var(f"x_{sec['course_code']}_{sec['section']}_{sec['section_type']}")
+        var = model.new_bool_var(f"x_{idx}_{sec['course_code']}_{sec['section']}")
         sec_vars.append(var)
         if sec["section_type"] == "LECTURE":
             lectures_by_course.setdefault(sec["course_code"], []).append(idx)
@@ -473,8 +501,25 @@ def solve_schedule(
             )
             intervals_by_day.setdefault(day, []).append(iv)
 
-    # Fixed busy blocks (e.g., Google Calendar commitments)
-    for b_idx, block in enumerate(busy_blocks or []):
+    for req_code in required_courses:
+        req_indices = lectures_by_course.get(req_code, [])
+        if not req_indices:
+            return {
+                "status": "INFEASIBLE",
+                "proposedCourses": [],
+                "totalCredits": 0,
+                "reason": (
+                    f"Required course {req_code} has no sections matching your "
+                    "earliest/latest time or preferred free-day constraints."
+                ),
+            }
+        model.add(sum(sec_vars[i] for i in req_indices) == 1)
+
+    # Fixed busy blocks: GOOGLE_CALENDAR_BUSY + preferences.breaksPreference
+    combined_blocks = list(busy_blocks or []) + list(prefs.get("breaksPreference") or [])
+    for b_idx, block in enumerate(combined_blocks):
+        if not isinstance(block, dict):
+            continue
         b_days = _parse_days(block.get("days"))
         b_start = _parse_minutes(block.get("startTime") or block.get("start_time"))
         b_end = _parse_minutes(block.get("endTime") or block.get("end_time"))
@@ -484,12 +529,12 @@ def solve_schedule(
             iv = model.new_fixed_size_interval_var(b_start, b_end - b_start, f"busy_{b_idx}_{day}")
             intervals_by_day.setdefault(day, []).append(iv)
 
-    # Constraint 1: No time overlaps per weekday
+    # Hard constraint 1: No time overlaps per weekday
     for day_intervals in intervals_by_day.values():
         if len(day_intervals) > 1:
             model.add_no_overlap(day_intervals)
 
-    # At most 1 lecture per course; pair 1 prefix-matched (or fallback) discussion if discussions exist
+    # Hard constraint 2: <= 1 lecture per course; pair 1 matching discussion; 0 orphan discussions
     for code, lec_indices in lectures_by_course.items():
         lec_sum = sum(sec_vars[i] for i in lec_indices)
         model.add(lec_sum <= 1)
@@ -502,13 +547,12 @@ def solve_schedule(
                 if matching_lecs:
                     model.add(sec_vars[j] <= sum(sec_vars[i] for i in matching_lecs))
 
-    # Never pick orphan discussions for courses with no schedulable lecture
     for code, disc_indices in discussions_by_course.items():
         if code not in lectures_by_course:
             for j in disc_indices:
                 model.add(sec_vars[j] == 0)
 
-    # L-lab co-requisite rule: e.g. CSE 100L requires CSE 100 completed or co-enrolled
+    # Hard constraint 3: L-lab co-requisite rule
     for code, lec_indices in lectures_by_course.items():
         lab_match = _LAB_CODE_RE.match(code)
         if lab_match:
@@ -673,6 +717,170 @@ def solve_schedule(
             ),
         }
 
+    prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 1: GE Quota Satisfaction (up to effective_ge_target across remaining GEs)
+    raw_desired_ge = ctx.get("desiredGeCount")
+    if raw_desired_ge is None:
+        raw_desired_ge = prefs.get("desiredGeCount")
+    desired_ge_count = int(raw_desired_ge) if raw_desired_ge is not None else 0
+
+    raw_ge_status = prefs.get("geStatus")
+    ge_status: Dict[str, Any] = raw_ge_status if isinstance(raw_ge_status, dict) else {}
+    raw_rem = (
+        ctx.get("remainingGes")
+        if ctx.get("remainingGes") is not None
+        else ge_status.get("remaining")
+    )
+    has_explicit_ge_list = raw_rem is not None
+    remaining_ges = {str(g).strip().upper() for g in (raw_rem or []) if str(g).strip()}
+
+    if has_explicit_ge_list and not remaining_ges:
+        desired_ge_count = 0
+
+    # Decrement desired_ge_count for any requiredCourses satisfying a remaining GE
+    req_covered_ges: set[str] = set()
+    req_set = set(required_courses)
+    for req_code in required_courses:
+        for i in lectures_by_course.get(req_code, []):
+            norm_ge = _normalize_ge_category(sections[i].get("ge"))
+            if norm_ge and (not has_explicit_ge_list or norm_ge in remaining_ges):
+                req_covered_ges.add(norm_ge)
+                break
+
+    effective_ge_target = max(0, desired_ge_count - len(req_covered_ges))
+    if effective_ge_target > 0:
+        by_ge_cat: Dict[str, List[int]] = {}
+        for idx, sec in enumerate(sections):
+            if sec["section_type"] != "LECTURE" or sec["course_code"] in req_set:
+                continue
+            is_degree_lab = (
+                bool(_LAB_CODE_RE.match(sec["course_code"])) and sec["course_code"] in group_scores
+            )
+            if sec["credits"] < 3 and not is_degree_lab:
+                continue
+            ge_cat = _normalize_ge_category(sec.get("ge"))
+            if not ge_cat or ge_cat in req_covered_ges:
+                continue
+            if has_explicit_ge_list and ge_cat not in remaining_ges:
+                continue
+            by_ge_cat.setdefault(ge_cat, []).append(idx)
+
+        if by_ge_cat:
+            cat_vars: List[cp_model.IntVar] = []
+            for cat, idxs in by_ge_cat.items():
+                cv = model.new_bool_var(f"ge_cat_{cat}")
+                model.add(cv <= sum(sec_vars[i] for i in idxs))
+                cat_vars.append(cv)
+            ge_slots = model.new_int_var(0, effective_ge_target, "ge_slots")
+            model.add(ge_slots <= sum(cat_vars))
+            model.maximize(ge_slots)
+            solver, status = _solve_pass(model, prev_vals, sec_vars)
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                best_ge = int(solver.value(ge_slots))
+                model.add(ge_slots == best_ge)
+                prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 2: Literal Degree Group Score Sum (1000 / 800 / 600 / 500 / 400 / 10)
+    default_other = DEGREE_GROUP_SCORES["OTHER"]
+    lecture_indices = [i for i, s in enumerate(sections) if s["section_type"] == "LECTURE"]
+    if lecture_indices:
+        group_score_expr = sum(
+            group_scores.get(sections[i]["course_code"], default_other) * sec_vars[i]
+            for i in lecture_indices
+        )
+        model.maximize(group_score_expr)
+        solver, status = _solve_pass(model, prev_vals, sec_vars)
+        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            best_group_score = int(round(solver.objective_value))
+            model.add(group_score_expr == best_group_score)
+            prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 3: Thematic GE Topic Relevance (if geTopicScores present)
+    if ge_topic_scores and lecture_indices:
+        topic_expr = sum(
+            ge_topic_scores.get(sections[i]["course_code"], 0) * sec_vars[i]
+            for i in lecture_indices
+        )
+        model.maximize(topic_expr)
+        solver, status = _solve_pass(model, prev_vals, sec_vars)
+        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            best_topic_score = int(round(solver.objective_value))
+            model.add(topic_expr == best_topic_score)
+            prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 4: Recursive Terminal-to-Prereq DAG Depth Tiebreaker
+    if lecture_indices:
+        dag_depth_expr = sum(
+            dag_depths.get(sections[i]["course_code"], 0) * sec_vars[i] for i in lecture_indices
+        )
+        model.maximize(dag_depth_expr)
+        solver, status = _solve_pass(model, prev_vals, sec_vars)
+        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            best_depth = int(round(solver.objective_value))
+            model.add(dag_depth_expr == best_depth)
+            prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 4b: Credit Utilization Tiebreaker (avoid partial 3-cr fragments when 5-cr fits)
+    if lecture_indices:
+        credits_expr = sum(sections[i]["credits"] * sec_vars[i] for i in lecture_indices)
+        model.maximize(credits_expr)
+        solver, status = _solve_pass(model, prev_vals, sec_vars)
+        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            best_credits = int(round(solver.objective_value))
+            model.add(credits_expr == best_credits)
+            prev_vals = [solver.value(v) for v in sec_vars]
+
+    # Lexicographic Pass 5: Consecutive Same-Day Time-Gap Deviation |actual_gap - preferredGapMinutes|
+    raw_gap = ctx.get("preferredGapMinutes")
+    if raw_gap is None:
+        raw_gap = prefs.get("preferredTimeGapMinutes")
+    preferred_gap_min = int(raw_gap) if raw_gap is not None else None
+
+    if preferred_gap_min is not None and preferred_gap_min >= 0 and sections:
+        gap_terms: List[Any] = []
+        for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday"):
+            slots_on_day: Dict[Tuple[int, int], List[int]] = {}
+            for idx, sec in enumerate(sections):
+                if day in sec["days"]:
+                    slots_on_day.setdefault((sec["start_min"], sec["end_min"]), []).append(idx)
+            sorted_slots = sorted(slots_on_day.keys())
+            if len(sorted_slots) < 2:
+                continue
+
+            slot_active: Dict[Tuple[int, int], cp_model.IntVar] = {}
+            for s_idx, slot in enumerate(sorted_slots):
+                sv = model.new_bool_var(f"slot_{day}_{s_idx}")
+                model.add(sv == sum(sec_vars[i] for i in slots_on_day[slot]))
+                slot_active[slot] = sv
+
+            for u_idx, u_slot in enumerate(sorted_slots):
+                _, u_end = u_slot
+                for v_idx in range(u_idx + 1, len(sorted_slots)):
+                    v_slot = sorted_slots[v_idx]
+                    v_start, _ = v_slot
+                    if v_start < u_end:
+                        continue
+                    between = [
+                        slot_active[sorted_slots[w_idx]]
+                        for w_idx in range(u_idx + 1, v_idx)
+                        if sorted_slots[w_idx][0] >= u_end and sorted_slots[w_idx][1] <= v_start
+                    ]
+                    adj = model.new_bool_var(f"adj_{day}_{u_idx}_{v_idx}")
+                    clauses: List[Any] = [slot_active[u_slot].Not(), slot_active[v_slot].Not(), adj]
+                    clauses.extend(between)
+                    model.add_bool_or(clauses)
+                    deviation = abs((v_start - u_end) - preferred_gap_min)
+                    if deviation > 0:
+                        gap_terms.append(deviation * adj)
+
+        if gap_terms:
+            model.minimize(sum(gap_terms))
+            solver, status = _solve_pass(model, prev_vals, sec_vars)
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                prev_vals = [solver.value(v) for v in sec_vars]
+
+    status_name = solver.status_name(status)
     proposed = [
         _to_calendar_event(
             sections[i], term, is_major_course=_is_major_course(sections[i]["course_code"])
@@ -682,10 +890,215 @@ def solve_schedule(
     ]
     total_credits = sum(c["credits"] for c in proposed)
     return {
-        "status": status_name,
+        "status": status_name if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else "OPTIMAL",
         "proposedCourses": proposed,
         "totalCredits": total_credits,
         "reason": None,
+    }
+
+
+def _items_conflict(
+    sec: Dict[str, Any],
+    occupied: List[Tuple[str, int, int, str]],
+) -> Optional[str]:
+    sec_days = set(sec.get("days") or [])
+    s1 = int(sec["start_min"])
+    e1 = int(sec["end_min"])
+    for day, s2, e2, label in occupied:
+        if day in sec_days and s1 < e2 and s2 < e1:
+            return (
+                f"{sec['course_code']} ({', '.join(sec['days'])} "
+                f"{sec['start_time']}-{sec['end_time']}) overlaps {label} "
+                f"({day} {s2 // 60:02d}:{s2 % 60:02d}-{e2 // 60:02d}:{e2 % 60:02d})"
+            )
+    return None
+
+
+def validate_single_course_addition(
+    course_code: str,
+    section: Optional[str] = None,
+    completed_courses: Optional[List[str]] = None,
+    preferences: Optional[Dict[str, Any]] = None,
+    active_schedule: Optional[List[Dict[str, Any]]] = None,
+    catalog: Optional[List[Dict[str, Any]]] = None,
+    dag: Optional[Dict[str, Any]] = None,
+    fallback_rows: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Validates adding an individual course against prerequisites, completion status,
+    time windows, preferred free days, scheduled breaks, busy events, active classes,
+    target credit cap, and required discussion pairing.
+    """
+    clean_code = str(course_code or "").strip().upper()
+    if not clean_code:
+        return {
+            "valid": False,
+            "reason": "Course code is required.",
+            "lecture": None,
+            "discussion": None,
+        }
+
+    prefs = preferences or {}
+    completed_set = {str(c).strip().upper() for c in (completed_courses or []) if str(c).strip()}
+    expanded_completed_set = expand_completed_courses(completed_set)
+    if clean_code in completed_set:
+        return {
+            "valid": False,
+            "reason": f"{clean_code} is already in your completed courses.",
+            "lecture": None,
+            "discussion": None,
+        }
+
+    active_dag = dag if dag is not None else load_course_dag()
+    cs_graph = build_ucsc_cs_dag()
+    inelig_reason = _explain_course_ineligibility(
+        clean_code,
+        active_dag,
+        completed_set,
+        cs_graph,
+        dag is None,
+        expanded_completed_set,
+    )
+    if inelig_reason:
+        return {
+            "valid": False,
+            "reason": inelig_reason,
+            "lecture": None,
+            "discussion": None,
+        }
+
+    raw_catalog = catalog if catalog is not None else load_catalog_for_solver()
+    norm_sections = _dedup_and_normalize_catalog(raw_catalog)
+    course_secs = [s for s in norm_sections if s["course_code"] == clean_code]
+    if not course_secs and fallback_rows:
+        course_secs = _dedup_and_normalize_catalog(fallback_rows)
+        course_secs = [s for s in course_secs if s["course_code"] == clean_code]
+
+    lectures = [s for s in course_secs if s["section_type"] == "LECTURE"]
+    discussions = [s for s in course_secs if s["section_type"] == "DISCUSSION"]
+
+    if not lectures:
+        return {
+            "valid": False,
+            "reason": f"{clean_code} has no scheduled lecture sections in the active catalog.",
+            "lecture": None,
+            "discussion": None,
+        }
+
+    req_sec = str(section or "").strip().upper()
+    candidate_lectures = (
+        [s for s in lectures if s["section"] == req_sec] if req_sec else list(lectures)
+    )
+    if not candidate_lectures:
+        candidate_lectures = list(lectures)
+
+    earliest_min = _parse_minutes(prefs.get("earliestStartTime"))
+    latest_min = _parse_minutes(prefs.get("latestEndTime"))
+    free_days = {
+        d for raw_d in (prefs.get("preferredFreeDays") or []) for d in _parse_days([raw_d])
+    }
+
+    occupied: List[Tuple[str, int, int, str]] = []
+    for brk in prefs.get("breaksPreference") or []:
+        if not isinstance(brk, dict):
+            continue
+        b_days = _parse_days(brk.get("days"))
+        b_s = _parse_minutes(brk.get("startTime") or brk.get("start_time"))
+        b_e = _parse_minutes(brk.get("endTime") or brk.get("end_time"))
+        if b_s is None or b_e is None or b_e <= b_s:
+            continue
+        label = str(brk.get("label") or "Scheduled Break")
+        for d in b_days:
+            occupied.append((d, b_s, b_e, label))
+
+    other_lecture_credits: Dict[str, int] = {}
+    credit_lookup = {
+        s["course_code"]: s["credits"] for s in norm_sections if s["section_type"] == "LECTURE"
+    }
+    for item in active_schedule or []:
+        if not isinstance(item, dict):
+            continue
+        is_busy = bool(item.get("isImported") or item.get("type") == "GOOGLE_CALENDAR_BUSY")
+        item_code = str(item.get("courseCode") or item.get("code") or "").strip().upper()
+        if not is_busy and item_code == clean_code:
+            continue
+        i_days = _parse_days(item.get("days"))
+        i_s = _parse_minutes(item.get("startTime") or item.get("start_time"))
+        i_e = _parse_minutes(item.get("endTime") or item.get("end_time"))
+        label = str(item.get("title") or item_code or "Existing Event")
+        if i_s is not None and i_e is not None and i_e > i_s:
+            for d in i_days:
+                occupied.append((d, i_s, i_e, label))
+        if not is_busy and item_code and "discussion" not in label.lower():
+            other_lecture_credits[item_code] = credit_lookup.get(
+                item_code, int(item.get("credits") or 5)
+            )
+
+    lab_match = _LAB_CODE_RE.match(clean_code)
+    if lab_match:
+        parent_code = lab_match.group(1)
+        if parent_code not in completed_set and parent_code not in other_lecture_credits:
+            return {
+                "valid": False,
+                "reason": f"{clean_code} requires co-requisite lecture {parent_code} to be scheduled or completed.",
+                "lecture": None,
+                "discussion": None,
+            }
+
+    target_credits = int(prefs.get("targetCredits") or 15)
+    existing_credits = sum(other_lecture_credits.values())
+
+    last_failure = ""
+    for lec in candidate_lectures:
+        if existing_credits + lec["credits"] > target_credits:
+            last_failure = (
+                f"Adding {clean_code} ({lec['credits']} credits) would reach "
+                f"{existing_credits + lec['credits']} credits, exceeding your {target_credits}-credit limit."
+            )
+            continue
+
+        if _section_violates_time_prefs(lec, earliest_min, latest_min, free_days):
+            last_failure = (
+                f"{clean_code} section {lec['section']} ({', '.join(lec['days'])} "
+                f"{lec['start_time']}-{lec['end_time']}) violates your time window or preferred free days."
+            )
+            continue
+
+        conflict_msg = _items_conflict(lec, occupied)
+        if conflict_msg:
+            last_failure = f"Time conflict: {conflict_msg}."
+            continue
+
+        matching_discs = [d for d in discussions if d["section"].startswith(lec["section"])]
+        if not matching_discs:
+            return {"valid": True, "reason": None, "lecture": lec, "discussion": None}
+
+        lec_occupied = list(occupied) + [
+            (d, lec["start_min"], lec["end_min"], clean_code) for d in lec["days"]
+        ]
+        chosen_disc = None
+        for disc in matching_discs:
+            if _section_violates_time_prefs(disc, earliest_min, latest_min, free_days):
+                continue
+            if _items_conflict(disc, lec_occupied):
+                continue
+            chosen_disc = disc
+            break
+
+        if chosen_disc is not None:
+            return {"valid": True, "reason": None, "lecture": lec, "discussion": chosen_disc}
+
+        last_failure = (
+            f"All matching discussion sections for {clean_code} section {lec['section']} "
+            "conflict with your schedule or time preferences."
+        )
+
+    return {
+        "valid": False,
+        "reason": last_failure
+        or f"No conflict-free section of {clean_code} satisfies all constraints.",
+        "lecture": None,
+        "discussion": None,
     }
 
 

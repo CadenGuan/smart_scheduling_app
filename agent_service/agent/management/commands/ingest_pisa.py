@@ -8,7 +8,7 @@ import requests
 from bs4 import BeautifulSoup
 from django.core.management.base import BaseCommand
 
-from agent.catalog_dao import DEFAULT_DB_PATH, bulk_insert_courses, init_db
+from agent.catalog_dao import DEFAULT_DB_PATH, bulk_insert_courses, clear_courses, init_db
 from agent.pisa_scraper import (
     HEADERS,
     PISA_SEARCH_URL,
@@ -68,6 +68,12 @@ class Command(BaseCommand):
             type=str,
             default=None,
             help="Custom path for exported courses JSON (defaults to data/courses.json)",
+        )
+        parser.add_argument(
+            "--append",
+            action="store_true",
+            default=False,
+            help="Append to existing courses instead of replacing the table before insert",
         )
         parser.add_argument(
             "--results-fixture",
@@ -199,6 +205,9 @@ class Command(BaseCommand):
                 self.stderr.write(self.style.ERROR(f"[!] Error fetching PISA classes: {e}"))
                 return
 
+        if all_courses and not options.get("append"):
+            clear_courses(db_path=db_path)
+
         inserted = bulk_insert_courses(all_courses, db_path=db_path)
         self.stdout.write(
             self.style.SUCCESS(
@@ -297,7 +306,7 @@ class Command(BaseCommand):
                     "credits": c.get("credits") or 5,
                     "term": "Winter 2027",
                     "ge": c.get("ge"),
-                    "description": c.get("raw_prereqs") or f"{code} course offering.",
+                    "description": c.get("description") or f"{code} course offering.",
                 }
             )
 

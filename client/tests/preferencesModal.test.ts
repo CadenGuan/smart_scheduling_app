@@ -20,6 +20,8 @@ const mockUser: UserProfile & { preferences: UserPreferences } = {
     latestEndTime: '17:00',
     preferredFreeDays: ['Friday'],
     maxBackToBackHours: 3,
+    desiredGeCount: 1,
+    preferredTimeGapMinutes: null,
   },
 };
 
@@ -209,6 +211,7 @@ describe('PreferencesModal Component Test Suite', () => {
         standing: 'Senior',
         major: 'Computer Science B.S.',
         minor: 'Robotics',
+        majorRequirementsTaken: [],
         preferences: {
           targetTerm: 'Spring 2027',
           targetCredits: 18,
@@ -216,6 +219,8 @@ describe('PreferencesModal Component Test Suite', () => {
           latestEndTime: '18:00',
           preferredFreeDays: ['Tuesday', 'Thursday'],
           maxBackToBackHours: 4,
+          desiredGeCount: 1,
+          preferredTimeGapMinutes: null,
         },
       });
 
@@ -421,6 +426,125 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(html).toContain('Saving Changes...');
       expect(html).toContain('disabled=""');
       expect(html).toContain('animate-spin');
+    });
+
+    it('renders desiredGeCount slider (auto-0 locked when all GEs satisfied) and preferredTimeGapMinutes control', () => {
+      const htmlDefault = cleanHtml(
+        renderToString(
+          React.createElement(PreferencesModal, {
+            isOpen: true,
+            user: {
+              ...mockUser,
+              geStatus: { source: 'UCSC', completed: ['CC'], remaining: ['ER', 'TA'] },
+            } as any,
+            onClose: vi.fn(),
+            onSave: vi.fn(),
+          })
+        )
+      );
+      expect(htmlDefault).toContain('Desired GE Courses This Quarter');
+      expect(htmlDefault).toContain('1 GE');
+      expect(htmlDefault).toContain('Preferred Time Gap Between Classes');
+      expect(htmlDefault).toContain('No Preference');
+
+      const completedModal = new PreferencesModal({
+        isOpen: true,
+        user: {
+          ...mockUser,
+          preferences: { ...mockUser.preferences, desiredGeCount: 2 },
+          geStatus: { source: 'UCSC', completed: ['CC', 'ER'], remaining: [] },
+        } as any,
+        onClose: vi.fn(),
+        onSave: vi.fn(),
+      });
+      expect(completedModal.state.desiredGeCount).toBe(0);
+      const htmlCompleted = cleanHtml(renderToString(completedModal.render()));
+      expect(htmlCompleted).toContain('All GEs Completed');
+      expect(htmlCompleted).toContain('0 GE');
+    });
+
+    it('renders and saves majorRequirementsTaken completed courses inside PreferencesModal', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
+      const modal = new PreferencesModal({
+        isOpen: true,
+        user: {
+          ...mockUser,
+          majorRequirementsTaken: ['CSE 12', 'CSE 16'],
+        } as any,
+        onClose: vi.fn(),
+        onSave,
+      });
+
+      const html = cleanHtml(renderToString(modal.render()));
+      expect(html).toContain('Completed Courses');
+      expect(html).toContain('CSE 12');
+      expect(html).toContain('Department Code');
+      expect(html).toContain('Course Number');
+      expect(html).not.toContain('CSE 20: Beginning Programming in Python');
+
+      modal.state = {
+        ...modal.state,
+        majorRequirementsTaken: ['CSE 12', 'CSE 16', 'CSE 20'],
+      };
+      await modal.handleSave({ preventDefault: vi.fn() } as any);
+
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          majorRequirementsTaken: ['CSE 12', 'CSE 16', 'CSE 20'],
+        })
+      );
+    });
+
+    it('renders cascading catalog dropdowns and enforces mandatory Step 2 on OnboardingPage', async () => {
+      const { OnboardingPageComponent } = await import('../src/pages/OnboardingPage');
+      const { CompletedCoursesSelector } = await import(
+        '../src/components/common/CompletedCoursesSelector'
+      );
+
+      const selectorHtml = cleanHtml(
+        renderToString(
+          React.createElement(CompletedCoursesSelector, {
+            selectedCourses: ['CSE 12'],
+            onChange: vi.fn(),
+            catalogDirectory: {
+              departments: ['AM', 'CSE'],
+              coursesByDepartment: {
+                AM: [{ code: 'AM 10', number: '10', title: 'Math Methods I' }],
+                CSE: [
+                  { code: 'CSE 20', number: '20', title: 'Beginning Programming in Python' },
+                  { code: 'CSE 40', number: '40', title: 'Machine Learning Basics' },
+                ],
+              },
+            },
+          })
+        )
+      );
+      expect(selectorHtml).toContain('Department Code');
+      expect(selectorHtml).toContain('Course Number');
+      expect(selectorHtml).toContain('20 — Beginning Programming in Python');
+      expect(selectorHtml).toContain('40 — Machine Learning Basics');
+      expect(selectorHtml).toContain('Remove CSE 12');
+
+      const page = new OnboardingPageComponent({
+        navigate: vi.fn(),
+        location: { pathname: '/onboarding' } as any,
+        params: {} as any,
+      });
+      page.state = {
+        ...page.state,
+        isLoading: false,
+        currentStep: 2,
+      };
+      const step2Html = cleanHtml(renderToString(page.render()));
+      expect(step2Html).not.toContain('Skip this step');
+      expect(step2Html).toContain('*Required');
+      expect(step2Html).toContain('Department Code');
+      expect(step2Html).toContain('Course Number');
+
+      // Blocks advancing with 0 courses unless confirmation checkbox is checked
+      await page.handleNext();
+      expect(page.state.currentStep).toBe(2);
+      expect(page.state.stepValidationError).toContain('Completed courses are required');
     });
   });
 });

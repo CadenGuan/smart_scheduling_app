@@ -164,6 +164,68 @@ class TestChromaRAG(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["metadata"]["concentration"], "Computational Biology")
 
+    def test_extract_degree_course_groups_cs_bs_and_aliases(self):
+        import json
+
+        from agent.degree_scraper import extract_degree_course_groups, load_degree_course_scores
+
+        if not os.path.exists(FIXTURE_PATH):
+            self.skipTest(f"Fixture {FIXTURE_PATH} not found")
+
+        with open(FIXTURE_PATH, "r", encoding="utf-8") as f:
+            html_content = f.read()
+
+        extracted = extract_degree_course_groups(
+            html_content,
+            degree_title="Computer Science B.S.",
+            url="https://catalog.ucsc.edu/cs-bs",
+        )
+        groups = extracted["groups"]
+        scores = extracted["scores"]
+
+        self.assertIn("CSE 30", groups["LOWER_DIVISION"])
+        self.assertIn("MATH 19A", groups["LOWER_DIVISION"])
+        self.assertIn("CSE 101", groups["UPPER_DIVISION"])
+        self.assertIn("CSE 185S", groups["DC"])
+        self.assertIn("CSE 115C", groups["COMPREHENSIVE"])
+        self.assertGreater(len(groups["ELECTIVES"]), 0)
+
+        # Tier scores & highest-score wins on multi-group overlap
+        self.assertEqual(scores["CSE 30"], 1000)
+        self.assertEqual(scores["CSE 101"], 800)
+        self.assertEqual(scores["CSE 115C"], 600)
+        self.assertEqual(scores["CSE 185S"], 500)
+
+        # Heading alias HTML test + multi-listed overlap (CSE 115B in COMPREHENSIVE & ELECTIVES)
+        alias_html = """
+        <div id="degree-req">
+          <h4 class="sc-RequiredCoursesHeading2">Foundation Courses</h4>
+          <p>MATH 19A, CSE 20, CSE 30</p>
+          <h4 class="sc-RequiredCoursesHeading2">Core Courses</h4>
+          <p>CSE 101, CSE 115A</p>
+          <h4 class="sc-RequiredCoursesHeading2">Senior Exit Requirement</h4>
+          <p>CSE 115B</p>
+          <h4 class="sc-RequiredCoursesHeading2">Disciplinary Communication</h4>
+          <p>CSE 115A, CSE 185S</p>
+          <h4 class="sc-RequiredCoursesHeading2">Major Electives</h4>
+          <p>CSE 115B, CSE 140</p>
+        </div>
+        """
+        alias_out = extract_degree_course_groups(alias_html, degree_title="Alias Major B.S.")
+        self.assertEqual(alias_out["scores"]["CSE 30"], 1000)
+        self.assertEqual(alias_out["scores"]["CSE 115A"], 800)  # max(800 UPPER, 500 DC)
+        self.assertEqual(alias_out["scores"]["CSE 115B"], 600)  # max(600 COMP, 400 ELECTIVES)
+        self.assertEqual(alias_out["scores"]["CSE 185S"], 500)
+        self.assertEqual(alias_out["scores"]["CSE 140"], 400)
+
+        # Persistence helper test
+        json_path = os.path.join(self.temp_dir.name, "degree_course_groups.json")
+        with open(json_path, "w", encoding="utf-8") as jf:
+            json.dump({"Computer Science B.S.": extracted, "Alias Major B.S.": alias_out}, jf)
+        loaded_scores = load_degree_course_scores("Computer Science B.S.", json_path=json_path)
+        self.assertEqual(loaded_scores.get("CSE 30"), 1000)
+        self.assertEqual(load_degree_course_scores("Unknown Major", json_path=json_path), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,8 @@ export const UserPreferencesSchema = z
     latestEndTime: TimeStringSchema,
     preferredFreeDays: z.array(DayEnum).default([]),
     maxBackToBackHours: z.number().min(1).max(8).optional(),
+    desiredGeCount: z.number().int().min(0).max(3).default(1),
+    preferredTimeGapMinutes: z.number().int().min(0).max(120).nullable().optional(),
   })
   .refine(
     (data) => {
@@ -50,6 +52,7 @@ export const UserProfileSchema = z.object({
   major: z.string().min(1).max(100),
   minor: z.string().nullable().optional(),
   intendedMajor: z.string().nullable().optional(),
+  majorRequirementsTaken: z.array(z.string().min(1)).optional(),
   preferences: UserPreferencesSchema.optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
@@ -62,6 +65,7 @@ export const UpdateUserProfileSchema = z.object({
   major: z.string().min(1).optional(),
   minor: z.string().nullable().optional(),
   intendedMajor: z.string().nullable().optional(),
+  majorRequirementsTaken: z.array(z.string().min(1)).optional(),
   preferences: UserPreferencesSchema.optional(),
 });
 export type UpdateUserProfile = z.infer<typeof UpdateUserProfileSchema>;

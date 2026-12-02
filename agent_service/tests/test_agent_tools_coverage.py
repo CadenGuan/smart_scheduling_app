@@ -39,6 +39,7 @@ class TestAgentToolsAndParserCoverage(unittest.TestCase):
                 "end_time": "11:45",
                 "room": "Baskin 152",
                 "instructor": "Tantalo, P.",
+                "description": "Introduction to abstract data types and basics of algorithms.",
                 "raw_prereqs": "CSE 13S; and CSE 16 or MATH 21",
             },
             db_path=self.db_path,
@@ -116,6 +117,45 @@ class TestAgentToolsAndParserCoverage(unittest.TestCase):
         set_tool_context({}, {}, [])
         prereq_res = check_course_prerequisites.invoke({"course_code": "CSE 101"})
         self.assertIsNotNone(prereq_res)
+
+    def test_tools_read_description_separately_from_raw_prereqs(self):
+        from agent import catalog_dao
+        from agent.tools import find_courses
+
+        old_path = catalog_dao.DEFAULT_DB_PATH
+        catalog_dao.DEFAULT_DB_PATH = self.db_path
+        try:
+            insert_course(
+                {
+                    "course_code": "CSE 101M",
+                    "section": "01",
+                    "title": "Mathematical Thinking for Computer Science",
+                    "credits": 5,
+                    "days": "M,W,F",
+                    "start_time": "14:40",
+                    "end_time": "15:45",
+                    "room": "Kresge 321",
+                    "instructor": "Fremont, D.",
+                    "description": "Introduction to mathematical proofs and formal thinking.",
+                    "raw_prereqs": "CSE 101 or CSE 101P.",
+                    "section_type": "LECTURE",
+                },
+                db_path=self.db_path,
+            )
+
+            details = get_course_details.invoke({"course_code": "CSE 101M"})
+            self.assertIn("Introduction to mathematical proofs and formal thinking.", details)
+            self.assertIn("Prereqs: CSE 101 or CSE 101P.", details)
+
+            found = find_courses(query="CSE 101M", term="Winter 2027")
+            self.assertEqual(len(found), 1)
+            self.assertEqual(
+                found[0]["description"],
+                "Introduction to mathematical proofs and formal thinking.",
+            )
+            self.assertNotIn("CSE 101P", found[0]["description"])
+        finally:
+            catalog_dao.DEFAULT_DB_PATH = old_path
 
     def test_list_google_events_and_find_free_time(self):
         from agent.tools import find_free_time, list_google_events

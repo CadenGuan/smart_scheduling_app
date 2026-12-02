@@ -6,6 +6,7 @@ import { CalendarService } from '../services/calendar.service.js';
 import { IcsService } from '../services/ics.service.js';
 import { DeadlinesService } from '../services/deadlines.service.js';
 import { calendarQueries } from '../db/queries/calendarQueries.js';
+import { catalogQueries } from '../db/queries/catalogQueries.js';
 
 const router = Router();
 
@@ -42,6 +43,15 @@ router.get('/curriculum', requireAuth, (req: AuthenticatedRequest, res: Response
   res.status(200).json({
     success: true,
     data: dag,
+  });
+});
+
+// GET /api/calendar/catalog-courses - Distinct LECTURE courses grouped by department
+router.get('/catalog-courses', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  const directory = catalogQueries.getLectureCoursesByDepartment();
+  res.status(200).json({
+    success: true,
+    data: directory,
   });
 });
 

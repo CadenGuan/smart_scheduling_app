@@ -323,7 +323,7 @@ def run_mock_agent(
         or "how to take" in prompt_lower
         or "unlock" in prompt_lower
     ):
-        found_code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]?)\b", prompt)
+        found_code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", prompt)
         if found_code_match:
             dept = found_code_match.group(1).upper()
             num = found_code_match.group(2).upper()
@@ -547,8 +547,8 @@ def run_mock_agent(
             {"tool": "query_degree_ge_requirements", "output": {"remaining": remaining_ges}}
         )
         ge_candidates: list[dict[str, Any]] = []
-        target_ges = remaining_ges if remaining_ges else ["CC", "ER", "PR-C"]
-        for g in target_ges:
+        # Only recommend GEs the student still needs; never fall back to satisfied ones
+        for g in remaining_ges:
             matches = find_courses(ge_type=g, term=term)
             if matches:
                 preferred = next(
@@ -589,13 +589,34 @@ def run_mock_agent(
 
         if remaining_ges:
             ge_list = ", ".join([f"`{g}`" for g in remaining_ges])
+            remaining_set = set(remaining_ges)
+            course_lines = []
+            for course in ge_candidates:
+                raw_ge = course.get("ge") or []
+                course_ges = [raw_ge] if isinstance(raw_ge, str) else list(raw_ge)
+                # A sub-area (PR-C) counts toward its parent requirement (PR)
+                satisfies = sorted(
+                    {str(g).upper().split("-")[0] for g in course_ges} & remaining_set
+                )
+                if satisfies:
+                    ge_codes = ", ".join(f"`{g}`" for g in satisfies)
+                    course_lines.append(
+                        f"- **`{course.get('code')}` ({course.get('title', '')})** – Satisfies {ge_codes}.\n"
+                    )
+            if course_lines:
+                recommendations = (
+                    "### Recommended UCSC GE Courses for Next Quarter:\n"
+                    + "".join(course_lines)
+                    + f"\nPairing one of these with your required major courses will keep you on pace for your **{target_credits}-credit** target without overloading your finals week!"
+                )
+            else:
+                recommendations = (
+                    f"I couldn't find courses for those GEs in the {term} catalog yet. "
+                    "Check back once more sections are posted, or ask me about a specific course."
+                )
             response = (
                 f"Hey {name}! 🐌 Based on your degree progress, you currently have the following **General Education (GE)** requirements remaining: {ge_list}.\n\n"
-                f"### Recommended UCSC GE Courses for Next Quarter:\n"
-                f"- **`PHIL 11` (Critical Thinking)** – Satisfies the `CC` requirement while reinforcing formal proof thinking for upper-division CS.\n"
-                f"- **`HIS 10A` (United States History to 1877)** – Satisfies `ER` with structured reading and analytical discussion.\n"
-                f"- **`ART 10F` (2D Design)** – Satisfies `PR` with a creative, studio-based workflow to balance heavy coding labs.\n\n"
-                f"Pairing one of these with your required major courses will keep you on pace for your **{target_credits}-credit** target without overloading your finals week!"
+                + recommendations
             )
         else:
             response = (
@@ -612,6 +633,12 @@ def run_mock_agent(
         or "major" in prompt_lower
         or "schedule" in prompt_lower
         or "section" in prompt_lower
+        or "instructor" in prompt_lower
+        or "instructors" in prompt_lower
+        or "professor" in prompt_lower
+        or "professors" in prompt_lower
+        or "who teaches" in prompt_lower
+        or "who is teaching" in prompt_lower
         or "list all" in prompt_lower
         or "show all" in prompt_lower
         or "all of them" in prompt_lower
@@ -647,7 +674,9 @@ def run_mock_agent(
         # 1. Check if a specific course from catalog is being queried (e.g. "CSE 30", "when are the cse 30 sections...", "tell me about cse 101")
         prompt_norm = prompt_lower.replace("-", " ")
         known_codes = sorted(
-            list({c.get("code") for c in catalog if c.get("code")}), key=len, reverse=True
+            [str(code) for code in {c.get("code") for c in catalog if c.get("code")}],
+            key=len,
+            reverse=True,
         )
         queried_course_code = None
         for kcode in known_codes:
@@ -658,6 +687,56 @@ def run_mock_agent(
             ):
                 queried_course_code = kcode
                 break
+
+        if not queried_course_code:
+            code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", prompt)
+            if code_match:
+                candidate_code = f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                queried_course_code = candidate_code
+
+        is_list_all_query = any(
+            phrase in prompt_lower
+            for phrase in [
+                "list all",
+                "show all",
+                "available courses",
+                "all available",
+                "all courses",
+                "all classes",
+                "what courses are available",
+                "what is available",
+                "courses offered",
+                "courses available",
+                "list courses",
+                "browse catalog",
+                "browse courses",
+                "see all courses",
+                "view all courses",
+                "all of them",
+                "list them",
+                "show them",
+                "all offerings",
+                "list all of them",
+                "show all of them",
+            ]
+        )
+
+        if not queried_course_code and not is_list_all_query and history:
+            for h in reversed(history[-4:]):
+                c_txt = h.get("content", "")
+                for kcode in known_codes:
+                    kcode_lower = kcode.lower()
+                    if re.search(r"\b" + re.escape(kcode_lower) + r"\b", c_txt.lower()):
+                        queried_course_code = kcode
+                        break
+                if not queried_course_code:
+                    code_match = re.search(r"\b([A-Za-z]{2,5})\s*(\d{1,3}[A-Za-z]*)\b", c_txt)
+                    if code_match:
+                        queried_course_code = (
+                            f"{code_match.group(1).upper()} {code_match.group(2).upper()}"
+                        )
+                if queried_course_code:
+                    break
 
         lead_greeting = f"Hello {name}! 🐌 " if is_greeting_word else ""
 
@@ -672,22 +751,51 @@ def run_mock_agent(
                         "output": [c["id"] for c in proposed_courses],
                     }
                 )
-                offerings = []
-                for c in proposed_courses:
-                    days_str = ", ".join(c.get("days", []))
-                    sec_val = c.get("section")
-                    if not sec_val:
-                        cid = c.get("id", "")
-                        sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
-                    offerings.append(
-                        f"- **`{c.get('code')}` - Section {sec_val} ({c.get('title')})**: {days_str} {c.get('startTime')}-{c.get('endTime')} ({c.get('credits')} credits) in {c.get('location')} (Instructor: {c.get('instructor')})"
-                    )
-                response = (
-                    f"{lead_greeting}Here are the active **`{queried_course_code}`** sections available for **{term}**: 📚\n\n"
-                    f"### Matching Course Offerings:\n"
-                    + "\n".join(offerings)
-                    + "\n\nLet me know if you would like me to add one of these sections to your schedule!"
+                is_instructor_query = any(
+                    w in prompt_lower
+                    for w in [
+                        "instructor",
+                        "instructors",
+                        "who teaches",
+                        "who is teaching",
+                        "professor",
+                        "professors",
+                        "faculty",
+                    ]
                 )
+                if is_instructor_query:
+                    instructor_lines = []
+                    for c in proposed_courses:
+                        sec_val = c.get("section")
+                        if not sec_val:
+                            cid = c.get("id", "")
+                            sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
+                        days_str = ", ".join(c.get("days", []))
+                        instructor_lines.append(
+                            f"- **Section {sec_val}** ({days_str} {c.get('startTime')} – {c.get('endTime')}): **{c.get('instructor', 'Staff')}**"
+                        )
+                    response = (
+                        f"{lead_greeting}Here are the instructors for the **`{queried_course_code}`** lecture sections for **{term}**: 👨‍🏫\n\n"
+                        + "\n".join(instructor_lines)
+                        + "\n\nLet me know if you would like me to add one of these sections or check for time conflicts!"
+                    )
+                else:
+                    offerings = []
+                    for c in proposed_courses:
+                        days_str = ", ".join(c.get("days", []))
+                        sec_val = c.get("section")
+                        if not sec_val:
+                            cid = c.get("id", "")
+                            sec_val = cid.split("-")[-1].upper() if "-" in cid else "01"
+                        offerings.append(
+                            f"- **`{c.get('code')}` - Section {sec_val} ({c.get('title')})**: {days_str} {c.get('startTime')}-{c.get('endTime')} ({c.get('credits')} credits) in {c.get('location')} (Instructor: {c.get('instructor')})"
+                        )
+                    response = (
+                        f"{lead_greeting}Here are the active **`{queried_course_code}`** sections available for **{term}**: 📚\n\n"
+                        f"### Matching Course Offerings:\n"
+                        + "\n".join(offerings)
+                        + "\n\nLet me know if you would like me to add one of these sections to your schedule!"
+                    )
             else:
                 matches_all_terms = find_courses(query=queried_course_code, term="")
                 tool_calls_simulated.append(
@@ -732,33 +840,6 @@ def run_mock_agent(
                         f"Would you like to browse available courses in {term} instead?"
                     )
         else:
-            is_list_all_query = any(
-                phrase in prompt_lower
-                for phrase in [
-                    "list all",
-                    "show all",
-                    "available courses",
-                    "all available",
-                    "all courses",
-                    "all classes",
-                    "what courses are available",
-                    "what is available",
-                    "courses offered",
-                    "courses available",
-                    "list courses",
-                    "browse catalog",
-                    "browse courses",
-                    "see all courses",
-                    "view all courses",
-                    "all of them",
-                    "list them",
-                    "show them",
-                    "all offerings",
-                    "list all of them",
-                    "show all of them",
-                ]
-            )
-
             queried_dept = None
             for d in [
                 "CSE",

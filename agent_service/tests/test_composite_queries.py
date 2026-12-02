@@ -208,6 +208,43 @@ class TestCompositeQueriesAndTools(unittest.TestCase):
         for et in expected_tools:
             self.assertIn(et, tool_names, f"Expected tool {et} in get_inspection_tools()")
 
+    def test_ac4_microbiology_stat5_vs_stat7_chromadb_query(self):
+        """AC4: '[Microbiology B.S.] Can I take STAT 5 instead of STAT 7/STAT 7L?' -> ChromaDB."""
+        from agent import chroma_rag
+        from agent.tools import query_degree_requirements
+
+        mbio_chunks = [
+            {
+                "id": "mbio_stats_req",
+                "text": (
+                    "Degree: Microbiology B.S. | Concentration: General | Section: Lower-Division Courses\n"
+                    "Mathematics & Statistics: Students must complete STAT 7 and STAT 7L (Statistical Methods "
+                    "for the Biological, Environmental, and Health Sciences and Lab) or STAT 5 (Statistics) "
+                    "or AMS 7/7L. STAT 5 may be taken instead of STAT 7/STAT 7L to satisfy the statistics requirement."
+                ),
+                "degree_title": "Microbiology B.S.",
+                "concentration": "General",
+                "section_heading": "Lower-Division Courses",
+                "url": "https://catalog.ucsc.edu/microbiology-bs",
+                "chunk_index": 0,
+            }
+        ]
+        add_degree_chunks(mbio_chunks, collection=self.collection, force_mock=True)
+
+        old_fn = chroma_rag.get_or_create_collection
+        chroma_rag.get_or_create_collection = lambda *a, **kw: self.collection
+        try:
+            res = query_degree_requirements.invoke(
+                {
+                    "query": "Can I take STAT 5 instead of STAT 7/STAT 7L?",
+                    "major": "Microbiology B.S.",
+                }
+            )
+            self.assertIn("STAT 5", res)
+            self.assertIn("STAT 7", res)
+        finally:
+            chroma_rag.get_or_create_collection = old_fn
+
 
 if __name__ == "__main__":
     unittest.main()

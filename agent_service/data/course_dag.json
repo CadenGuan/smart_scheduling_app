@@ -1,8 +1,8 @@
 {
   "ART 106E": {
     "root_group": {
-      "type": "AND",
-      "courses": [
+      "type": "OR",
+      "options": [
         {
           "type": "COURSE",
           "course": "ART 15"
@@ -187,8 +187,8 @@
   },
   "ART 131": {
     "root_group": {
-      "type": "AND",
-      "courses": [
+      "type": "OR",
+      "options": [
         {
           "type": "COURSE",
           "course": "ART 20J"

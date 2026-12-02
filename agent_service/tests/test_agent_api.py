@@ -950,3 +950,24 @@ class AgentApiTests(TestCase):
         self.assertNotIn("pinned it as requested", response_text)
         self.assertIn("CSE 40", response_text)
         self.assertTrue("CSE 30" in response_text or "MATH 19B" in response_text)
+
+    def test_sanitize_infeasible_response_preserves_diagnostic_explanations(self):
+        from agent.agent import _sanitize_infeasible_response
+
+        # Honest diagnostic answer is preserved (never wiped out by generic banner)
+        diag = "You are missing `CSE 30` to unlock `CSE 101`."
+        out_diag = _sanitize_infeasible_response(
+            diag, ["Missing prerequisite(s) for CSE 101: CSE 30."]
+        )
+        self.assertIn("missing `CSE 30`", out_diag)
+        self.assertIn("left unchanged", out_diag)
+        self.assertNotIn("Unable to update your schedule", out_diag)
+
+        # Hallucinated success claims are replaced with the constraint failure banner
+        hallucinated = "Here is your finalized, conflict-free schedule with CSE 101!"
+        out_blocked = _sanitize_infeasible_response(
+            hallucinated, ["Missing prerequisite(s) for CSE 101: CSE 30."]
+        )
+        self.assertIn("Unable to update your schedule due to constraints", out_blocked)
+        self.assertIn("Missing prerequisite(s) for CSE 101: CSE 30", out_blocked)
+        self.assertNotIn("finalized", out_blocked)

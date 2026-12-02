@@ -4,30 +4,17 @@ import { StepIndicators } from '../components/onboarding/StepIndicators';
 import { ProgressService } from '../services/progressService';
 import { useAuthStore } from '../store/authStore';
 import { withRouter, WithRouterProps } from '../utils/withRouter';
-import { OnboardingQuestionnaire, Standing, GeSource, TargetTerm, Day } from 'shared';
+import { CompletedCoursesSelector } from '../components/common/CompletedCoursesSelector';
+import {
+  OnboardingQuestionnaire,
+  Standing,
+  GeSource,
+  TargetTerm,
+  Day,
+  GE_REQUIREMENTS,
+} from 'shared';
 
-const UCSC_LOWER_DIV_COURSES = [
-  'CSE 12: Computer Systems & Assembly Language',
-  'CSE 13S: Computer Systems & C Programming',
-  'CSE 16: Applied Discrete Mathematics',
-  'CSE 30: Programming Abstractions: Python',
-  'MATH 19A: Calculus for Science & Engineering I',
-  'MATH 19B: Calculus for Science & Engineering II',
-  'AM 10: Mathematical Methods for Engineers I',
-  'AM 20: Mathematical Methods for Engineers II',
-];
-
-const GE_CATEGORIES = [
-  { code: 'CC', name: 'Cross-Cultural Analysis' },
-  { code: 'ER', name: 'Ethnicity and Race' },
-  { code: 'IM', name: 'Interpreting Arts and Media' },
-  { code: 'SI', name: 'Scientific Inquiry' },
-  { code: 'SR', name: 'Statistical Reasoning' },
-  { code: 'TA', name: 'Textual Analysis' },
-  { code: 'PE', name: 'Physical & Environmental Sciences' },
-  { code: 'PR', name: 'Practice: Collaborative & Creative' },
-  { code: 'C', name: 'Composition' },
-];
+const MYUCSC_URL = 'https://my.ucsc.edu';
 
 const DAYS: Day[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 
@@ -35,12 +22,14 @@ interface OnboardingState extends BaseFormState {
   currentStep: number;
   skippedSteps: number[];
   formData: OnboardingQuestionnaire;
+  zeroCoursesConfirmed: boolean;
+  stepValidationError: string | null;
   isSkipHovered: boolean;
   isNextHovered: boolean;
   isLoading: boolean;
 }
 
-class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingState> {
+export class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingState> {
   constructor(props: WithRouterProps) {
     super(props);
     const user = useAuthStore.getState().user;
@@ -50,6 +39,8 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
       skippedSteps: [],
       isLoading: true,
       isSubmitting: false,
+      zeroCoursesConfirmed: false,
+      stepValidationError: null,
       isSkipHovered: false,
       isNextHovered: false,
       errors: {},
@@ -62,10 +53,11 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
         intendedMajor: user?.intendedMajor || '',
         majorRequirementsTaken: [],
         geSource: 'UCSC',
-        geCategoriesRemaining: ['CC', 'ER'],
+        geCategoriesCompleted: [],
         targetTerm: 'Winter 2027',
         targetCredits: 15,
         targetCourseCount: 3,
+        desiredGeCount: 1,
         earliestStartTime: '09:00',
         latestEndTime: '18:00',
         preferredFreeDays: ['Friday'],
@@ -118,16 +110,10 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
     }));
   };
 
-  handleToggleCourse = (course: string): void => {
-    const list = this.state.formData.majorRequirementsTaken || [];
-    const updated = list.includes(course) ? list.filter((c) => c !== course) : [...list, course];
-    this.handleFieldChange('majorRequirementsTaken', updated);
-  };
-
-  handleToggleGE = (code: string): void => {
-    const list = this.state.formData.geCategoriesRemaining || [];
+  handleToggleGE = (code: OnboardingQuestionnaire['geCategoriesCompleted'][number]): void => {
+    const list = this.state.formData.geCategoriesCompleted || [];
     const updated = list.includes(code) ? list.filter((c) => c !== code) : [...list, code];
-    this.handleFieldChange('geCategoriesRemaining', updated);
+    this.handleFieldChange('geCategoriesCompleted', updated);
   };
 
   handleToggleDay = (day: Day): void => {
@@ -161,8 +147,21 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
     });
   };
 
+  hasCompletedCoursesStep = (): boolean => {
+    const taken = this.state.formData.majorRequirementsTaken || [];
+    return taken.length > 0 || this.state.zeroCoursesConfirmed;
+  };
+
   handleNext = async (): Promise<void> => {
-    this.safeSetState({ isSubmitting: true });
+    if (this.state.currentStep === 2 && !this.hasCompletedCoursesStep()) {
+      this.safeSetState({
+        stepValidationError:
+          'Completed courses are required. Please add all courses you have completed (or confirm 0 courses below).',
+      });
+      return;
+    }
+
+    this.safeSetState({ isSubmitting: true, stepValidationError: null });
     try {
       if (this.state.currentStep < 5) {
         await this.saveCurrentProgress(this.state.currentStep + 1, false, false);
@@ -177,7 +176,10 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
   };
 
   handleSkip = async (): Promise<void> => {
-    this.safeSetState({ isSubmitting: true });
+    if (this.state.currentStep === 2) {
+      return;
+    }
+    this.safeSetState({ isSubmitting: true, stepValidationError: null });
     try {
       if (this.state.currentStep < 5) {
         await this.saveCurrentProgress(this.state.currentStep + 1, true, false);
@@ -292,33 +294,37 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
       case 2:
         return (
           <div className="space-y-4">
-            <h2 className="text-xl font-bold text-slate-800">Step 2: Major Requirements Taken</h2>
-            <p className="text-xs text-slate-500">
-              Select prerequisite courses you have already completed or waived.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto p-1">
-              {UCSC_LOWER_DIV_COURSES.map((course) => {
-                const code = course.split(':')[0];
-                const isSelected = formData.majorRequirementsTaken?.includes(code);
-                return (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => this.handleToggleCourse(code)}
-                    className={`p-3 rounded-xl border text-left text-xs font-medium transition-all ${
-                      isSelected
-                        ? 'border-[#00B4DB] bg-[#E0F7FA] text-[#0098ba] font-bold shadow-sm'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span>{course}</span>
-                      {isSelected && <span>✓</span>}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xl font-bold text-slate-800">
+                Step 2: Completed Courses <span className="text-rose-500 text-sm">*Required</span>
+              </h2>
             </div>
+            <p className="text-xs text-slate-500">
+              Select or add all courses you have already completed or waived so the scheduler can
+              unlock upper-division prerequisites accurately (e.g., include CSE 20 if taken).
+            </p>
+            {this.state.stepValidationError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
+                ⚠️ {this.state.stepValidationError}
+              </div>
+            )}
+            <CompletedCoursesSelector
+              selectedCourses={formData.majorRequirementsTaken || []}
+              onChange={(updated) => {
+                this.handleFieldChange('majorRequirementsTaken', updated);
+                if (updated.length > 0 && this.state.stepValidationError) {
+                  this.safeSetState({ stepValidationError: null });
+                }
+              }}
+              showZeroCoursesConfirmation
+              zeroCoursesConfirmed={this.state.zeroCoursesConfirmed}
+              onZeroCoursesConfirmedChange={(checked) =>
+                this.safeSetState({
+                  zeroCoursesConfirmed: checked,
+                  stepValidationError: checked ? null : this.state.stepValidationError,
+                })
+              }
+            />
           </div>
         );
 
@@ -350,30 +356,68 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase mb-2">
-                Remaining GE Requirements
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {GE_CATEGORIES.map((cat) => {
-                  const isSelected = formData.geCategoriesRemaining?.includes(cat.code);
+            <div className="rounded-xl border border-[#00B4DB]/30 bg-[#E0F7FA]/60 p-4">
+              <p className="text-xs font-semibold text-slate-700 uppercase mb-2">
+                Not sure which GEs you&apos;ve completed? Check MyUCSC:
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-sm text-slate-700">
+                <li>
+                  Log in to your{' '}
+                  <a
+                    href={MYUCSC_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#0098ba] underline"
+                  >
+                    MyUCSC
+                  </a>{' '}
+                  account
+                </li>
+                <li>
+                  Go to <span className="font-semibold">My Academics</span>
+                </li>
+                <li>
+                  Click <span className="font-semibold">Degree Progress Report</span> in the side
+                  navigation
+                </li>
+                <li>
+                  Scroll down to{' '}
+                  <span className="font-semibold">General Education Requirements</span> and expand
+                  the tab
+                </li>
+                <li>Check off every requirement marked as satisfied below</li>
+              </ol>
+            </div>
+
+            <fieldset>
+              <legend className="block text-xs font-semibold text-slate-700 uppercase mb-2">
+                Which GE requirements have you already satisfied?
+              </legend>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {GE_REQUIREMENTS.map((ge) => {
+                  const isSelected = formData.geCategoriesCompleted?.includes(ge.code) ?? false;
                   return (
                     <button
-                      key={cat.code}
+                      key={ge.code}
                       type="button"
-                      onClick={() => this.handleToggleGE(cat.code)}
-                      className={`p-2 rounded-lg border text-xs text-left transition-all ${
+                      aria-pressed={isSelected}
+                      aria-label={`${ge.code}: ${ge.name}`}
+                      onClick={() => this.handleToggleGE(ge.code)}
+                      className={`p-2 rounded-lg border text-xs text-left transition-all flex items-center justify-between gap-2 ${
                         isSelected
-                          ? 'border-[#FF6B6B] bg-[#FFEBEB] text-[#FF6B6B] font-bold'
-                          : 'border-slate-200 bg-white text-slate-600'
+                          ? 'border-[#00B4DB] bg-[#E0F7FA] text-[#0098ba] font-bold shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                       }`}
                     >
-                      <span className="font-bold">{cat.code}</span> — {cat.name}
+                      <span>
+                        <span className="font-bold">{ge.code}</span> — {ge.name}
+                      </span>
+                      {isSelected && <span aria-hidden="true">✓</span>}
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </fieldset>
           </div>
         );
 
@@ -510,7 +554,17 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
           <StepIndicators
             currentStep={currentStep}
             skippedSteps={skippedSteps}
-            onStepClick={(s) => this.safeSetState({ currentStep: s })}
+            onStepClick={(s) => {
+              if (s > 2 && !this.hasCompletedCoursesStep()) {
+                this.safeSetState({
+                  currentStep: 2,
+                  stepValidationError:
+                    'Completed courses are required. Please add all courses you have completed (or confirm 0 courses below).',
+                });
+                return;
+              }
+              this.safeSetState({ currentStep: s, stepValidationError: null });
+            }}
           />
 
           <div className="min-h-[300px] mb-8">{this.renderStepContent()}</div>
@@ -531,7 +585,7 @@ class OnboardingPageComponent extends BaseFormView<WithRouterProps, OnboardingSt
             </button>
 
             <div className="flex items-center gap-3">
-              {currentStep > 1 && (
+              {currentStep > 1 && currentStep !== 2 && (
                 <button
                   type="button"
                   onClick={this.handleSkip}

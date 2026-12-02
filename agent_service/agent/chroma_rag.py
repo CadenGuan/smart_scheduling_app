@@ -176,3 +176,147 @@ def query_degree_chunks(
             }
         )
     return formatted
+
+
+_GE_TOPIC_STOP_WORDS = {
+    "i",
+    "want",
+    "to",
+    "take",
+    "a",
+    "an",
+    "the",
+    "ge",
+    "general",
+    "education",
+    "course",
+    "courses",
+    "class",
+    "classes",
+    "about",
+    "in",
+    "on",
+    "of",
+    "for",
+    "with",
+    "something",
+    "like",
+    "please",
+    "interested",
+    "preference",
+    "prefer",
+}
+
+
+def _normalize_ge_prefix(raw_ge: Optional[str]) -> str:
+    import re
+
+    if not raw_ge:
+        return ""
+    m = re.match(r"^([A-Z]{1,2})\b", str(raw_ge).strip().upper())
+    return m.group(1) if m else str(raw_ge).strip().upper()
+
+
+def search_ge_courses_by_description(
+    topic: str,
+    remaining_ges: Optional[List[str]] = None,
+    db_path: Optional[str] = None,
+    chroma_db_path: Optional[str] = None,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    """
+    Searches GE-tagged LECTURE offerings (ge IS NOT NULL AND section_type = 'LECTURE')
+    against course titles and descriptions using keyword/phrase matching plus optional
+    ChromaDB `course_descriptions` semantic hits when indexed.
+    """
+    import re
+    import sqlite3
+
+    from .catalog_dao import DEFAULT_DB_PATH
+
+    target_db = db_path or DEFAULT_DB_PATH
+    if not os.path.exists(target_db):
+        return []
+
+    conn = sqlite3.connect(target_db)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT course_code, MAX(title) AS title, MAX(ge) AS ge, MAX(description) AS description, MAX(credits) AS credits
+            FROM courses
+            WHERE section_type = 'LECTURE'
+              AND ge IS NOT NULL
+              AND TRIM(ge) != ''
+              AND UPPER(TRIM(ge)) NOT IN ('NONE', 'N/A')
+            GROUP BY course_code
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    tokens = [t for t in re.findall(r"[a-z0-9]+", topic.lower()) if t not in _GE_TOPIC_STOP_WORDS]
+    phrase = " ".join(tokens)
+    rem_set = {str(g).strip().upper() for g in (remaining_ges or []) if str(g).strip()}
+
+    chroma_boosts: Dict[str, int] = {}
+    c_path = chroma_db_path or DEFAULT_CHROMA_PATH
+    if os.path.exists(c_path) and "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            client = get_chroma_client(c_path)
+            existing_names = {c.name for c in client.list_collections()}
+            if "course_descriptions" in existing_names:
+                col = client.get_collection("course_descriptions")
+                res = col.query(query_texts=[topic.strip()], n_results=min(10, max(1, limit)))
+                for rank, meta in enumerate(res.get("metadatas", [[]])[0]):
+                    if isinstance(meta, dict) and meta.get("course_code"):
+                        code = str(meta["course_code"]).strip().upper()
+                        chroma_boosts[code] = max(
+                            chroma_boosts.get(code, 0), max(10, 50 - rank * 5)
+                        )
+        except Exception:
+            pass
+
+    scored: List[Dict[str, Any]] = []
+    for r in rows:
+        code = str(r["course_code"] or "").strip().upper()
+        title = str(r["title"] or "")
+        ge_val = str(r["ge"] or "")
+        desc = str(r["description"] or "")
+        if not code:
+            continue
+
+        blob = f"{title} {desc}".lower()
+        score = chroma_boosts.get(code, 0)
+        if phrase and len(phrase) >= 4 and phrase in blob:
+            score += 80
+        if tokens:
+            blob_tokens = set(re.findall(r"[a-z0-9]+", blob))
+            overlap = sum(1 for tok in tokens if tok in blob_tokens)
+            score += overlap * 25
+        if score <= 0:
+            continue
+
+        ge_prefix = _normalize_ge_prefix(ge_val)
+        matches_remaining = (not rem_set) or (ge_prefix in rem_set)
+        if matches_remaining:
+            score += 10
+
+        scored.append(
+            {
+                "course_code": code,
+                "title": title,
+                "ge": ge_val,
+                "ge_code": ge_prefix,
+                "description": desc,
+                "credits": r["credits"] or 5,
+                "matches_remaining": matches_remaining,
+                "score": min(100, score),
+            }
+        )
+
+    scored.sort(
+        key=lambda item: (item["score"], int(item["matches_remaining"]), item["course_code"]),
+        reverse=True,
+    )
+    return scored[:limit]

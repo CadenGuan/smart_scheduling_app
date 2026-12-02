@@ -159,6 +159,39 @@ describe('Preference changes stitched into the agent', () => {
       expect(res.body.meta.schedulePivot.isMacroPivot).toBe(true);
       expect(systemMessages(userId)).toHaveLength(1);
     });
+
+    it('coerces desiredGeCount to 0 when all GE categories are completed and preserves schedule on micro-updates', async () => {
+      // Complete all 11 GEs via onboarding progress
+      await request(app)
+        .put(`/api/users/${userId}/progress`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          lastStep: 3,
+          skippedSteps: [],
+          completed: true,
+          draftAnswers: {
+            geSource: 'UCSC',
+            geCategoriesCompleted: ['CC', 'ER', 'IM', 'MF', 'SI', 'SR', 'TA', 'PE', 'PR', 'C', 'DC'],
+          },
+        });
+
+      const beforeEvents = calendarQueries.getUserCalendarEvents(userId, 'Winter 2027').length;
+
+      // Attempt to save desiredGeCount: 2 and preferredTimeGapMinutes: 30
+      const res = await request(app)
+        .put(`/api/users/${userId}/preferences`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ...BASE_PREFS, desiredGeCount: 2, preferredTimeGapMinutes: 30 });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.desiredGeCount).toBe(0);
+      expect(res.body.data.preferredTimeGapMinutes).toBe(30);
+      expect(res.body.meta.schedulePivot.isMacroPivot).toBe(false);
+      expect(calendarQueries.getUserCalendarEvents(userId, 'Winter 2027')).toHaveLength(
+        beforeEvents
+      );
+      expect(systemMessages(userId)).toHaveLength(0);
+    });
   });
 
   describe('Agent tool update_schedule_preferences (POST /api/agent/chat)', () => {
