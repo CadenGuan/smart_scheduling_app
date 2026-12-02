@@ -36,17 +36,25 @@ class TestManagementCommands(unittest.TestCase):
 
     def test_ingest_degrees_command_with_fixture(self):
         fixture_file = os.path.join(FIXTURES_DIR, "cs_bs.html")
+        groups_json = os.path.join(self.temp_dir.name, "degree_course_groups.json")
         out = StringIO()
         call_command(
             "ingest_degrees",
             fixture_path=fixture_file,
             db_path=self.chroma_path,
+            groups_path=groups_json,
             force_mock=True,
             stdout=out,
         )
         output_str = out.getvalue()
         self.assertIn("Successfully indexed", output_str)
         self.assertTrue(os.path.exists(self.chroma_path))
+        self.assertTrue(os.path.exists(groups_json))
+        with open(groups_json, "r", encoding="utf-8") as gf:
+            groups_data = json.load(gf)
+        self.assertIn("Computer Science B.S.", groups_data)
+        self.assertEqual(groups_data["Computer Science B.S."]["scores"].get("CSE 30"), 1000)
+        self.assertEqual(groups_data["Computer Science B.S."]["scores"].get("CSE 101"), 800)
 
     def test_ingest_pisa_command_with_fixture(self):
         detail_fixture = os.path.join(FIXTURES_DIR, "pisa_detail.html")

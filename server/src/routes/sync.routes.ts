@@ -42,7 +42,7 @@ router.post('/run', requireAuth, async (req: AuthenticatedRequest, res: Response
     res.status(400).json({
       success: false,
       error: 'GOOGLE_NOT_CONNECTED',
-      message: 'Google account is not connected. Please connect your Google Calendar.',
+      message: 'Google account is not connected. Please log in through Google MCP to sync your schedule.',
     });
     return;
   }

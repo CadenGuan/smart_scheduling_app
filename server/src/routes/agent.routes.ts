@@ -12,6 +12,7 @@ import { ContextService } from '../services/context.service.js';
 import { AgentService } from '../services/agent.service.js';
 import { CalendarService, MacroPivotResult } from '../services/calendar.service.js';
 import { PreferenceSyncService } from '../services/preferenceSync.service.js';
+import { syncUserCalendarFromSchedule } from '../services/scheduleConstraint.service.js';
 
 const router = Router();
 
@@ -95,68 +96,131 @@ router.post(
       metadata: agentResult.metadata ? JSON.stringify(agentResult.metadata) : null,
     });
 
-    // 4.5 Compute calendar preview and persist if proposedCourses present
+    // 4.5 Compute calendar preview and persist if proposedCourses present (never clobber on INFEASIBLE)
     let preview;
-    const usedOrtoolsSolver = Boolean(
-      agentResult.toolCalls?.some((tc: any) => tc?.tool === 'solve_schedule_tool')
+    const solverToolCall = agentResult.toolCalls?.find(
+      (tc: any) => tc?.tool === 'solve_schedule_tool'
     );
-    if (agentResult.proposedCourses && agentResult.proposedCourses.length > 0) {
-      if (usedOrtoolsSolver) {
-        const solverTerm =
-          agentResult.proposedCourses.find((c) => c.term)?.term ||
-          context.preferences.targetTerm ||
-          'Winter 2027';
-        const totalCredits = agentResult.proposedCourses.reduce(
-          (sum, c) => sum + (c.credits || 0),
-          0
-        );
-        preview = {
-          term: solverTerm,
-          totalCredits,
-          events: agentResult.proposedCourses,
-        };
-        calendarQueries.saveUserCalendarEvents(userId, preview.term, preview.events);
-
-        // Also sync to user_schedule (authoritative source rendered by CalendarPreview)
-        const existingSchedule = scheduleQueries.getScheduleByUserId(userId);
-        for (const item of existingSchedule) {
-          if (!item.isImported) {
-            scheduleQueries.deleteScheduleEvent(item.id, userId);
-          }
-        }
-        const dayShortMap: Record<string, string> = {
-          Monday: 'M',
-          Tuesday: 'Tu',
-          Wednesday: 'W',
-          Thursday: 'Th',
-          Friday: 'F',
-        };
-        const termLower = solverTerm.toLowerCase();
-        const [startDate, endDate] = termLower.includes('summer')
-          ? ['2027-06-21', '2027-09-03']
-          : termLower.includes('spring')
-            ? ['2027-03-29', '2027-06-11']
-            : termLower.includes('fall')
-              ? ['2026-09-24', '2026-12-11']
-              : ['2027-01-04', '2027-03-19'];
-        for (const ev of agentResult.proposedCourses) {
-          const daysStr = (ev.days || []).map((d) => dayShortMap[d] || d).join(',') || 'M';
-          scheduleQueries.createScheduleEvent(userId, {
-            courseCode: ev.code || 'COURSE',
-            title: ev.title,
-            description: ev.location ? `Location: ${ev.location}` : '',
-            days: daysStr,
-            startTime: ev.startTime,
-            endTime: ev.endTime,
-            startDate,
-            endDate,
-            isImported: false,
-          });
-        }
-      } else {
-        preview = CalendarService.getPreview(userId, undefined, agentResult.proposedCourses);
-        calendarQueries.saveUserCalendarEvents(userId, preview.term, preview.events);
+    const usedOrtoolsSolver = Boolean(solverToolCall);
+    let solverStatus: string | undefined;
+    if (solverToolCall?.output) {
+      try {
+        const parsedOut =
+          typeof solverToolCall.output === 'string'
+            ? JSON.parse(solverToolCall.output)
+            : solverToolCall.output;
+        solverStatus = parsedOut?.status;
+      } catch {
+        // Ignore malformed solver output
       }
+    }
+    if (
+      usedOrtoolsSolver &&
+      solverStatus !== 'INFEASIBLE' &&
+      Array.isArray(solverToolCall?.args?.additional_completed_courses) &&
+      solverToolCall.args.additional_completed_courses.length > 0
+    ) {
+      const existingUser = userQueries.findUserById(userId);
+      if (existingUser) {
+        let existingTaken: string[] = [];
+        try {
+          existingTaken = JSON.parse(existingUser.major_requirements_taken || '[]');
+        } catch {
+          existingTaken = [];
+        }
+        const mergedTaken = Array.from(
+          new Set(
+            [...existingTaken, ...solverToolCall.args.additional_completed_courses]
+              .map((c: any) => String(c).trim().toUpperCase())
+              .filter(Boolean)
+          )
+        );
+        userQueries.updateUserProfile(userId, {
+          major_requirements_taken: JSON.stringify(mergedTaken),
+        });
+      }
+    }
+
+    const usedScheduleMutationTool = Boolean(
+      agentResult.toolCalls?.some(
+        (tc: any) => tc?.tool === 'create_class_event' || tc?.tool === 'delete_class_event'
+      )
+    );
+    const usedCatalogSearchOnly = Boolean(
+      !usedOrtoolsSolver &&
+        !usedScheduleMutationTool &&
+        agentResult.toolCalls?.some((tc: any) => tc?.tool === 'search_course_catalog')
+    );
+
+    if (
+      usedOrtoolsSolver &&
+      agentResult.proposedCourses &&
+      agentResult.proposedCourses.length > 0 &&
+      solverStatus !== 'INFEASIBLE'
+    ) {
+      const solverTerm =
+        agentResult.proposedCourses.find((c) => c.term)?.term ||
+        context.preferences.targetTerm ||
+        'Winter 2027';
+      const totalCredits = agentResult.proposedCourses.reduce(
+        (sum, c) => sum + (c.credits || 0),
+        0
+      );
+      preview = {
+        term: solverTerm,
+        totalCredits,
+        events: agentResult.proposedCourses,
+      };
+      calendarQueries.deleteUserCalendarEvents(userId);
+      calendarQueries.saveUserCalendarEvents(userId, preview.term, preview.events);
+
+      // Also sync to user_schedule (authoritative source rendered by CalendarPreview)
+      const existingSchedule = scheduleQueries.getScheduleByUserId(userId);
+      for (const item of existingSchedule) {
+        if (!item.isImported) {
+          scheduleQueries.deleteScheduleEvent(item.id, userId);
+        }
+      }
+      const dayShortMap: Record<string, string> = {
+        Monday: 'M',
+        Tuesday: 'Tu',
+        Wednesday: 'W',
+        Thursday: 'Th',
+        Friday: 'F',
+      };
+      const termLower = solverTerm.toLowerCase();
+      const [startDate, endDate] = termLower.includes('summer')
+        ? ['2027-06-21', '2027-09-03']
+        : termLower.includes('spring')
+          ? ['2027-03-29', '2027-06-11']
+          : termLower.includes('fall')
+            ? ['2026-09-24', '2026-12-11']
+            : ['2027-01-04', '2027-03-19'];
+      for (const ev of agentResult.proposedCourses) {
+        const daysStr = (ev.days || []).map((d) => dayShortMap[d] || d).join(',') || 'M';
+        scheduleQueries.createScheduleEvent(userId, {
+          courseCode: ev.code || 'COURSE',
+          title: ev.title,
+          description: ev.location ? `Location: ${ev.location}` : '',
+          days: daysStr,
+          startTime: ev.startTime,
+          endTime: ev.endTime,
+          startDate,
+          endDate,
+          isImported: false,
+        });
+      }
+    } else if (usedScheduleMutationTool) {
+      preview = syncUserCalendarFromSchedule(userId, context.preferences.targetTerm);
+    } else if (
+      !usedOrtoolsSolver &&
+      !usedCatalogSearchOnly &&
+      agentResult.proposedCourses &&
+      agentResult.proposedCourses.length > 0
+    ) {
+      preview = CalendarService.getPreview(userId, undefined, agentResult.proposedCourses);
+      calendarQueries.deleteUserCalendarEvents(userId);
+      calendarQueries.saveUserCalendarEvents(userId, preview.term, preview.events);
     } else {
       preview = CalendarService.getPreview(userId);
     }

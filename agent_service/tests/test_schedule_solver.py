@@ -508,3 +508,436 @@ class TestOrtoolsSchedulerAC1(unittest.TestCase):
         )
         codes = {c["code"] for c in res_ok["proposedCourses"]}
         self.assertEqual(codes, {"AM 170A", "BIOC 100A"})
+
+
+class TestUs2T1ConstraintsAndLexicographicSolver(unittest.TestCase):
+    def test_us2_t1_lexicographic_group_scoring_and_dag_depth_tiebreaker(self):
+        """US-2-T-1: Group tier dominates (1000>800>600>500>400>10); calculate_dag_depth tiebreaks equal tiers."""
+        # Two lower-division courses (both score 1000) overlapping at 10:00-11:05: CSE 30 (depth 2) vs CSE 40 (depth 1)
+        catalog = [
+            {
+                "course_code": "CSE 40",
+                "section": "01",
+                "title": "ML Basics",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:00",
+                "end_time": "11:05",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "CSE 30",
+                "section": "01",
+                "title": "Abstractions",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:00",
+                "end_time": "11:05",
+                "section_type": "LECTURE",
+            },
+            # Higher tier (UPPER_DIVISION 800) vs COMP (600) vs DC (500) vs ELECTIVE (400) vs OTHER (10) on Tu/Th
+            {
+                "course_code": "CSE 101",
+                "section": "01",
+                "title": "Algorithms",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "11:40",
+                "end_time": "13:15",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "CSE 140",
+                "section": "01",
+                "title": "AI",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "11:40",
+                "end_time": "13:15",
+                "section_type": "LECTURE",
+            },
+        ]
+        dag = {
+            "CSE 30": {"root_group": {"type": "AND", "courses": []}},
+            "CSE 40": {"root_group": {"type": "AND", "courses": []}},
+            "CSE 13S": {
+                "root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "CSE 30"}]}
+            },
+            "CSE 102": {
+                "root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "CSE 13S"}]}
+            },
+            "CSE 140": {
+                "root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "CSE 40"}]}
+            },
+        }
+        group_scores = {"CSE 30": 1000, "CSE 40": 1000, "CSE 101": 800, "CSE 140": 400}
+
+        res = solve_schedule(
+            catalog=catalog,
+            dag=dag,
+            completed_courses=[],
+            preferences={"targetCredits": 10},
+            chat_context={"groupScores": group_scores, "desiredGeCount": 0},
+        )
+        self.assertEqual(res["status"], "OPTIMAL")
+        codes = {c["code"] for c in res["proposedCourses"]}
+        # Within 1000 tier, CSE 30 (depth 2) strictly beats CSE 40 (depth 1); 800 beats 400
+        self.assertEqual(codes, {"CSE 30", "CSE 101"})
+
+    def test_us2_t1_ac1_and_ac2_required_courses_and_window_constraints(self):
+        """US-2-T-1 AC1/AC2: requiredCourses fail INFEASIBLE when unoffered, conflicting, or violating time/day windows."""
+        catalog = [
+            {
+                "course_code": "CSE 101",
+                "section": "01",
+                "title": "Algorithms",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:00",
+                "end_time": "11:05",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "CSE 130",
+                "section": "01",
+                "title": "Systems",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:15",
+                "end_time": "11:20",
+                "section_type": "LECTURE",
+            },
+        ]
+
+        # Offered required course succeeds
+        res_ok = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={"targetCredits": 15},
+            chat_context={"requiredCourses": ["CSE 101"], "desiredGeCount": 0},
+        )
+        self.assertEqual(res_ok["status"], "OPTIMAL")
+        self.assertEqual([c["code"] for c in res_ok["proposedCourses"]], ["CSE 101"])
+
+        # Unoffered required course -> INFEASIBLE
+        res_unoffered = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={"targetCredits": 15},
+            chat_context={"requiredCourses": ["CSE 199"], "desiredGeCount": 0},
+        )
+        self.assertEqual(res_unoffered["status"], "INFEASIBLE")
+        self.assertIn("CSE 199", res_unoffered["reason"])
+
+        # AC2: Conflicting required courses -> INFEASIBLE (never silently dropped)
+        res_conflict = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={"targetCredits": 15},
+            chat_context={"requiredCourses": ["CSE 101", "CSE 130"], "desiredGeCount": 0},
+        )
+        self.assertEqual(res_conflict["status"], "INFEASIBLE")
+        self.assertEqual(res_conflict["proposedCourses"], [])
+
+        # preferredFreeDays + earliestStartTime + breaksPreference respected
+        res_free_day = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={"targetCredits": 15, "preferredFreeDays": ["Friday"]},
+            chat_context={"requiredCourses": ["CSE 101"], "desiredGeCount": 0},
+        )
+        self.assertEqual(res_free_day["status"], "INFEASIBLE")
+
+    def test_us2_t1_ge_quota_topic_scores_and_time_gap_deviation(self):
+        """US-2-T-1: Lexicographic Pass 1 (GE quota), Pass 3 (topic boost), and Pass 5 (gap deviation)."""
+        catalog = [
+            # Three non-overlapping 1000-tier major courses (would fill 15 credits without GE quota)
+            {
+                "course_code": "CSE 20",
+                "section": "01",
+                "title": "Intro Python",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "09:00",
+                "end_time": "10:00",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "CSE 30",
+                "section": "01",
+                "title": "Abstractions",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "09:00",
+                "end_time": "10:30",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "MATH 19A",
+                "section": "01",
+                "title": "Calculus",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "14:00",
+                "end_time": "15:30",
+                "section_type": "LECTURE",
+            },
+            # Two GE courses offering TA/IM at two gap timings on M/W/F after CSE 20 (ends 10:00):
+            # PHIL 10 [01] ends gap=90m (starts 11:30); PHIL 10 [02] has gap=30m (starts 10:30)
+            {
+                "course_code": "PHIL 10",
+                "section": "01",
+                "title": "Intro Ethics",
+                "credits": 5,
+                "ge": "TA",
+                "days": "M,W,F",
+                "start_time": "11:30",
+                "end_time": "12:30",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "PHIL 10",
+                "section": "02",
+                "title": "Intro Ethics",
+                "credits": 5,
+                "ge": "TA",
+                "days": "M,W,F",
+                "start_time": "10:30",
+                "end_time": "11:30",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "LIT 65",
+                "section": "01",
+                "title": "Harry Potter & Literature",
+                "credits": 5,
+                "ge": "TA",
+                "days": "M,W,F",
+                "start_time": "13:00",
+                "end_time": "14:00",
+                "section_type": "LECTURE",
+            },
+        ]
+        group_scores = {"CSE 20": 1000, "CSE 30": 1000, "MATH 19A": 1000}
+
+        # Pass 1 ensures 1 GE beats 3rd Lower-Div course; Pass 5 prefers PHIL 10 [02] (30m gap over 90m gap)
+        res_ge = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={
+                "targetCredits": 15,
+                "desiredGeCount": 1,
+                "preferredTimeGapMinutes": 30,
+                "geStatus": {"remaining": ["TA", "PE"]},
+            },
+            chat_context={"groupScores": group_scores},
+        )
+        self.assertEqual(res_ge["status"], "OPTIMAL")
+        chosen_ids = {c["id"] for c in res_ge["proposedCourses"]}
+        self.assertIn("phil-10-02", chosen_ids)
+        self.assertNotIn("phil-10-01", chosen_ids)
+        self.assertEqual(len([c for c in res_ge["proposedCourses"] if c.get("ge")]), 1)
+
+        # Pass 3: thematic topic boost (Harry Potter) selects LIT 65 over PHIL 10
+        res_topic = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={
+                "targetCredits": 15,
+                "desiredGeCount": 1,
+                "geStatus": {"remaining": ["TA", "PE"]},
+            },
+            chat_context={"groupScores": group_scores, "geTopicScores": {"LIT 65": 95}},
+        )
+        chosen_codes_topic = {c["code"] for c in res_topic["proposedCourses"]}
+        self.assertIn("LIT 65", chosen_codes_topic)
+        self.assertNotIn("PHIL 10", chosen_codes_topic)
+
+        # AC6: when requiredCourses includes PHIL 10 (ge='TA'), effective_ge_target decrements to 0 -> fills remaining 10 credits with 2 major courses
+        res_pin_ge = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={
+                "targetCredits": 15,
+                "desiredGeCount": 1,
+                "geStatus": {"remaining": ["TA", "PE"]},
+            },
+            chat_context={"groupScores": group_scores, "requiredCourses": ["PHIL 10"]},
+        )
+        pin_codes = {c["code"] for c in res_pin_ge["proposedCourses"]}
+        self.assertIn("PHIL 10", pin_codes)
+        self.assertEqual(len(pin_codes), 3)
+        self.assertEqual(len(pin_codes & {"CSE 20", "CSE 30", "MATH 19A"}), 2)
+
+    def test_us2_t1_ignores_unrequested_micro_seminars_in_favor_of_standard_ge(self):
+        """Regression: unrequested 1-2cr seminars (2+1+1+1=5cr) never game OTHER=10 over a 5cr GE."""
+        catalog = [
+            {
+                "course_code": "MATH 21",
+                "section": "01",
+                "title": "Linear Algebra",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "10:40",
+                "end_time": "11:45",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "MATH 23A",
+                "section": "01",
+                "title": "Vector Calculus",
+                "credits": 5,
+                "days": "M,W,F",
+                "start_time": "16:00",
+                "end_time": "17:05",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "EDUC 50C",
+                "section": "01",
+                "title": "CAL Teach 1",
+                "credits": 2,
+                "ge": "PR-S",
+                "days": "Th",
+                "start_time": "17:20",
+                "end_time": "18:55",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "BIOL 26",
+                "section": "01",
+                "title": "Seminar",
+                "credits": 1,
+                "days": "W",
+                "start_time": "17:20",
+                "end_time": "18:55",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "CMPM 15",
+                "section": "01",
+                "title": "Research Seminar",
+                "credits": 1,
+                "days": "W",
+                "start_time": "14:40",
+                "end_time": "15:45",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "ENVS 189",
+                "section": "01",
+                "title": "Env Seminar",
+                "credits": 1,
+                "days": "M",
+                "start_time": "13:25",
+                "end_time": "14:30",
+                "section_type": "LECTURE",
+            },
+            {
+                "course_code": "ECON 2",
+                "section": "01",
+                "title": "Macroeconomics",
+                "credits": 5,
+                "ge": "PE-H",
+                "days": "Tu,Th",
+                "start_time": "09:50",
+                "end_time": "11:25",
+                "section_type": "LECTURE",
+            },
+        ]
+        res = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={
+                "targetCredits": 15,
+                "desiredGeCount": 1,
+                "geStatus": {"remaining": ["PR", "PE"]},
+            },
+            chat_context={"groupScores": {"MATH 21": 1000, "MATH 23A": 1000}},
+        )
+        self.assertEqual(res["status"], "OPTIMAL")
+        codes = {c["code"] for c in res["proposedCourses"]}
+        self.assertEqual(codes, {"MATH 21", "MATH 23A", "ECON 2"})
+        self.assertEqual(res["totalCredits"], 15)
+
+        # Explicitly requesting a 2-credit seminar must still work
+        res_explicit = solve_schedule(
+            catalog=catalog,
+            dag={},
+            preferences={
+                "targetCredits": 15,
+                "desiredGeCount": 1,
+                "geStatus": {"remaining": ["PR"]},
+            },
+            chat_context={
+                "groupScores": {"MATH 21": 1000, "MATH 23A": 1000},
+                "requiredCourses": ["EDUC 50C"],
+            },
+        )
+        self.assertIn("EDUC 50C", {c["code"] for c in res_explicit["proposedCourses"]})
+
+    def test_solver_implied_math_prereq_and_specific_ineligibility_reason(self):
+        dag = {
+            "CSE 101": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [
+                        {"type": "COURSE", "course": "CSE 13S"},
+                        {"type": "COURSE", "course": "CSE 16"},
+                        {"type": "COURSE", "course": "CSE 30"},
+                        {
+                            "type": "OR",
+                            "options": [
+                                {"type": "COURSE", "course": "MATH 19B"},
+                                {"type": "COURSE", "course": "MATH 20B"},
+                            ],
+                        },
+                    ],
+                }
+            }
+        }
+        catalog = [
+            {
+                "course_code": "CSE 101",
+                "section": "02",
+                "title": "Data Structures and Algorithms",
+                "credits": 5,
+                "days": "Tu,Th",
+                "start_time": "11:40",
+                "end_time": "13:15",
+                "section_type": "LECTURE",
+            }
+        ]
+
+        # MATH 23A implies MATH 19B -> CSE 101 is feasible
+        res_ok = solve_schedule(
+            catalog=catalog,
+            dag=dag,
+            completed_courses=["CSE 13S", "CSE 16", "CSE 30", "MATH 23A"],
+            preferences={"targetCredits": 5, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 101"]},
+        )
+        self.assertEqual(res_ok["status"], "OPTIMAL")
+        self.assertEqual([c["code"] for c in res_ok["proposedCourses"]], ["CSE 101"])
+
+        # Missing CSE 30 -> specific missing clause reported
+        res_missing = solve_schedule(
+            catalog=catalog,
+            dag=dag,
+            completed_courses=["CSE 13S", "CSE 16", "MATH 23A"],
+            preferences={"targetCredits": 5, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 101"]},
+        )
+        self.assertEqual(res_missing["status"], "INFEASIBLE")
+        self.assertIn("Missing prerequisite(s) for CSE 101: CSE 30", res_missing["reason"])
+
+        # Already completed CSE 101 -> distinct already-completed reason
+        res_done = solve_schedule(
+            catalog=catalog,
+            dag=dag,
+            completed_courses=["CSE 101"],
+            preferences={"targetCredits": 5, "desiredGeCount": 0},
+            chat_context={"requiredCourses": ["CSE 101"]},
+        )
+        self.assertEqual(res_done["status"], "INFEASIBLE")
+        self.assertIn("already marked as completed", res_done["reason"])

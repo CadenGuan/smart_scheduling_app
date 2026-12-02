@@ -2,7 +2,10 @@ from typing import Any, Dict, List
 
 
 def build_system_prompt(
-    student: Dict[str, Any], preferences: Dict[str, Any], current_schedule: List[Dict[str, Any]]
+    student: Dict[str, Any],
+    preferences: Dict[str, Any],
+    current_schedule: List[Dict[str, Any]],
+    pending_interrupt: Any = None,
 ) -> str:
     """
     Constructs a rich system prompt that equips the agent with student degree context,
@@ -17,6 +20,8 @@ def build_system_prompt(
     ge_status = preferences.get("geStatus", {})
     remaining_ges = ge_status.get("remaining", []) if isinstance(ge_status, dict) else []
     ge_source = ge_status.get("source", "UCSC") if isinstance(ge_status, dict) else "UCSC"
+    desired_ge_count = preferences.get("desiredGeCount", 0 if not remaining_ges else 1)
+    preferred_gap = preferences.get("preferredTimeGapMinutes")
     major_reqs_taken = preferences.get("majorRequirementsTaken", [])
     breaks = preferences.get("breaksPreference", [])
 
@@ -32,6 +37,8 @@ def build_system_prompt(
         time_constraints.append(f"Earliest Start Time: {earliest_start}")
     if latest_end:
         time_constraints.append(f"Latest End Time: {latest_end}")
+    if preferred_gap is not None:
+        time_constraints.append(f"Preferred Class Gap: {preferred_gap} min")
     if max_b2b:
         time_constraints.append(f"Max Back-to-Back Hours: {max_b2b}h")
 
@@ -76,9 +83,11 @@ Never assume a prerequisite is completed unless it appears in the student's comp
 ### Onboarding & Degree Constraints:
 - **GE Completion Source:** {ge_source}
 - **Remaining / Unmet GE Categories:** {", ".join(remaining_ges) if remaining_ges else "All GEs satisfied or none specified"}
+- **Desired GE Courses This Quarter:** {desired_ge_count}
 - **Major Requirements Completed:** {", ".join(major_reqs_taken) if major_reqs_taken else "None marked yet"}
 - **Scheduled Time Breaks / Work Commitments:** {len(breaks)} registered break window(s)
 {f"- **Schedule Preferences:** {'; '.join(time_constraints)}" if time_constraints else ""}
+{f"- **Active Interrupt State:** Resuming {pending_interrupt.get('kind')} from '{pending_interrupt.get('originalPrompt', '')}'" if isinstance(pending_interrupt, dict) else ""}
 
 ### Current Weekly Calendar Schedule:
 {courses_text}
@@ -94,9 +103,13 @@ Never assume a prerequisite is completed unless it appears in the student's comp
 8. Take into account the student's remaining GEs, completed major prerequisites, and target credit goals when selecting candidate courses.
 9. If the student has time conflicts or busy commitments (such as Google Calendar blocks), advise against overlapping courses.
 10. If the student explicitly demands or requests a specific course (e.g. "I want CSE 130"), prioritize and include that course as requested.
-11. Always format responses in clean GitHub-flavored Markdown using bold headings, bulleted lists, and clear paragraphs.
-12. When asked 'why' or asked to justify a recommendation, explain your reasoning transparently: cite prerequisite progression unblocked, workload balance across programming assignments, GE requirement fulfillment, or avoiding back-to-back schedule fatigue.
-13. Reference previous discussion turns in the conversation when appropriate so returning students do not have to repeat themselves.
+11. Whenever the student asks to generate, regenerate, rebuild, orient, or replace their schedule (e.g., "I want a new schedule", "make a new schedule", "show that on the calendar instead"), ALWAYS call `solve_schedule_tool` (passing any requested `required_courses`, `target_credits`, `desired_ge_count`, or `orientation_goal`). Calling `solve_schedule_tool` automatically replaces previous generated classes on the calendar — do NOT also call `create_class_event` in the same turn.
+12. To add, swap, or drop individual classes on an existing schedule, call `delete_class_event` and/or `create_class_event` (`create_class_event` validates prerequisites, time windows, breaks, overlaps, credit caps, and matching discussions). NEVER claim a class was added/updated on the calendar unless `solve_schedule_tool` returned `OPTIMAL`/`FEASIBLE` or `create_class_event` returned `Successfully added`. If a constraint fails or returns `INFEASIBLE`, explain the exact conflict and offer non-conflicting alternatives.
+13. If the student states they have already taken/completed a course (e.g., "I've taken CSE 40") or wants to add or remove completed courses from their academic record, prompt them to click the **Edit Preferences** button in the top navigation bar to update **Completed Courses** and click **Save Changes**.
+14. For diagnostic or informational questions about eligibility or constraints (e.g., "what constraints am I missing?", "why can't I take CSE 101?", "which prerequisites do I still need?"), do NOT call `solve_schedule_tool` or `create_class_event`. Instead inspect `check_course_prerequisites`, `find_prerequisite_path`, `get_course_details`, and the student's preferences/breaks/schedule directly, and clearly list the exact unmet prerequisite(s), time window violation(s), or break/calendar conflict(s).
+15. Always format responses in clean GitHub-flavored Markdown using bold headings, bulleted lists, and clear paragraphs.
+16. When asked 'why' or asked to justify a recommendation, explain your reasoning transparently: cite prerequisite progression unblocked, workload balance across programming assignments, GE requirement fulfillment, or avoiding back-to-back schedule fatigue.
+17. Reference previous discussion turns in the conversation when appropriate so returning students do not have to repeat themselves.
 """
     return system_prompt.strip()
 

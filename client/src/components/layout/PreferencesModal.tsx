@@ -1,6 +1,7 @@
 import React from 'react';
 import { BaseComponent } from '../base/BaseComponent';
 import { UserService } from '../../services/userService';
+import { CompletedCoursesSelector } from '../common/CompletedCoursesSelector';
 import {
   UserProfile,
   UserPreferences,
@@ -8,17 +9,34 @@ import {
   Standing,
   Day,
   TargetTerm,
+  GeStatus,
 } from 'shared';
 
 const WEEKDAYS: Day[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const AVAILABLE_TERMS: TargetTerm[] = ['Fall 2026', 'Winter 2027', 'Spring 2027', 'Summer 2027'];
 
+type ModalUser = UserProfile & {
+  preferences?: UserPreferences;
+  geStatus?: Pick<GeStatus, 'source' | 'completed' | 'remaining'>;
+  majorRequirementsTaken?: string[];
+};
+
+function areAllGesCompleted(user: ModalUser | null): boolean {
+  const remaining = user?.geStatus?.remaining;
+  return Array.isArray(remaining) && remaining.length === 0;
+}
+
 interface PreferencesModalProps {
   isOpen: boolean;
-  user: (UserProfile & { preferences?: UserPreferences }) | null;
+  user: ModalUser | null;
   onClose: () => void;
   onSave: (
-    updates: Partial<UserProfile & { preferences: Partial<UserPreferences> }>
+    updates: Partial<
+      UserProfile & {
+        preferences: Partial<UserPreferences>;
+        majorRequirementsTaken?: string[];
+      }
+    >
   ) => Promise<void>;
 }
 
@@ -26,12 +44,15 @@ interface PreferencesModalState {
   standing: Standing;
   major: string;
   minor: string;
+  majorRequirementsTaken: string[];
   targetTerm: TargetTerm;
   targetCredits: number;
   earliestStartTime: string;
   latestEndTime: string;
   preferredFreeDays: Day[];
   maxBackToBackHours: number;
+  desiredGeCount: number;
+  preferredTimeGapMinutes: number | null;
   validationError: string | null;
   isSaving: boolean;
   isExportingSettings: boolean;
@@ -42,16 +63,20 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
   constructor(props: PreferencesModalProps) {
     super(props);
     const pref = (props.user?.preferences || {}) as Partial<UserPreferences>;
+    const allGesCompleted = areAllGesCompleted(props.user);
     this.state = {
       standing: (props.user?.standing as Standing) || 'Junior',
       major: props.user?.major || 'Computer Science B.S.',
       minor: props.user?.minor || '',
+      majorRequirementsTaken: props.user?.majorRequirementsTaken || [],
       targetTerm: (pref.targetTerm as TargetTerm) || 'Winter 2027',
       targetCredits: pref.targetCredits ?? 15,
       earliestStartTime: pref.earliestStartTime || '09:00',
       latestEndTime: pref.latestEndTime || '17:00',
       preferredFreeDays: pref.preferredFreeDays || [],
       maxBackToBackHours: pref.maxBackToBackHours ?? 3,
+      desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
+      preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
       validationError: null,
       isSaving: false,
       isExportingSettings: false,
@@ -62,16 +87,20 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
   componentDidUpdate(prevProps: PreferencesModalProps): void {
     if (this.props.user && this.props.user !== prevProps.user) {
       const pref = (this.props.user.preferences || {}) as Partial<UserPreferences>;
+      const allGesCompleted = areAllGesCompleted(this.props.user);
       this.safeSetState({
         standing: (this.props.user.standing as Standing) || 'Junior',
         major: this.props.user.major || 'Computer Science B.S.',
         minor: this.props.user.minor || '',
+        majorRequirementsTaken: this.props.user.majorRequirementsTaken || [],
         targetTerm: (pref.targetTerm as TargetTerm) || 'Winter 2027',
         targetCredits: pref.targetCredits ?? 15,
         earliestStartTime: pref.earliestStartTime || '09:00',
         latestEndTime: pref.latestEndTime || '17:00',
         preferredFreeDays: pref.preferredFreeDays || [],
         maxBackToBackHours: pref.maxBackToBackHours ?? 3,
+        desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
+        preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
         validationError: null,
       });
     }
@@ -135,6 +164,7 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
         ? this.state.latestEndTime
         : undefined;
 
+    const allGesCompleted = areAllGesCompleted(this.props.user);
     const preferencesPayload = {
       targetTerm: this.state.targetTerm,
       targetCredits: this.state.targetCredits,
@@ -142,6 +172,8 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       latestEndTime: sanitizedLatest,
       preferredFreeDays: this.state.preferredFreeDays,
       maxBackToBackHours: this.state.maxBackToBackHours,
+      desiredGeCount: allGesCompleted ? 0 : this.state.desiredGeCount,
+      preferredTimeGapMinutes: this.state.preferredTimeGapMinutes,
     };
 
     // Shared Zod validation
@@ -164,6 +196,7 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
         standing: this.state.standing,
         major: this.state.major,
         minor: this.state.minor || null,
+        majorRequirementsTaken: this.state.majorRequirementsTaken,
         preferences: parsed.data,
       });
       this.props.onClose();
@@ -188,11 +221,15 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       latestEndTime,
       preferredFreeDays,
       maxBackToBackHours,
+      desiredGeCount,
+      preferredTimeGapMinutes,
       validationError,
       isSaving,
       isExportingSettings,
       isImportingSettings,
     } = this.state;
+    const allGesCompleted = areAllGesCompleted(this.props.user);
+    const displayedGeCount = allGesCompleted ? 0 : desiredGeCount;
 
     if (!isOpen) return null;
 
@@ -279,6 +316,16 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-[#00B4DB] focus:outline-none"
                 />
               </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+                  Completed Courses (Add or Remove)
+                </label>
+                <CompletedCoursesSelector
+                  selectedCourses={this.state.majorRequirementsTaken}
+                  onChange={(updated) => this.safeSetState({ majorRequirementsTaken: updated })}
+                />
+              </div>
             </div>
 
             {/* Section 2: Quarter Capacity */}
@@ -330,6 +377,35 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
                     <span>10 (Part/Light)</span>
                     <span>15 (Normal)</span>
                     <span>20 (Heavy)</span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 uppercase">
+                      Desired GE Courses This Quarter
+                    </label>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-[#E0F7FA] text-[#0098ba]">
+                      {displayedGeCount} GE{displayedGeCount === 1 ? '' : 's'}
+                      {allGesCompleted ? ' (All GEs Completed)' : ''}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="3"
+                    step="1"
+                    disabled={allGesCompleted}
+                    value={displayedGeCount}
+                    onChange={(e) =>
+                      this.safeSetState({ desiredGeCount: parseInt(e.target.value, 10) })
+                    }
+                    className="w-full accent-[#00B4DB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400 mt-1">
+                    <span>0 GEs</span>
+                    <span>1 (Default)</span>
+                    <span>3 GEs</span>
                   </div>
                 </div>
               </div>
@@ -410,6 +486,51 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
                   <option value={4}>4 Hours</option>
                   <option value={5}>5 Hours</option>
                 </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 uppercase">
+                    Preferred Time Gap Between Classes
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      this.safeSetState({
+                        preferredTimeGapMinutes: preferredTimeGapMinutes === null ? 15 : null,
+                      })
+                    }
+                    className={`text-xs font-bold px-2 py-0.5 rounded-full border transition-colors ${
+                      preferredTimeGapMinutes === null
+                        ? 'bg-slate-200 text-slate-700 border-slate-300'
+                        : 'bg-[#E0F7FA] text-[#0098ba] border-[#00B4DB]'
+                    }`}
+                  >
+                    {preferredTimeGapMinutes === null
+                      ? 'No Preference'
+                      : `${preferredTimeGapMinutes} min`}
+                  </button>
+                </div>
+                {preferredTimeGapMinutes !== null && (
+                  <>
+                    <input
+                      type="range"
+                      min="0"
+                      max="120"
+                      step="15"
+                      value={preferredTimeGapMinutes}
+                      onChange={(e) =>
+                        this.safeSetState({ preferredTimeGapMinutes: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full accent-[#00B4DB] cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[10px] text-slate-400 mt-1">
+                      <span>0m (Back-to-Back)</span>
+                      <span>60m</span>
+                      <span>120m</span>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

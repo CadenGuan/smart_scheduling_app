@@ -2,6 +2,7 @@ import { CalendarEvent, ConflictBadgeType, UserPreferences } from 'shared';
 import { sampleCalendarEvents } from '../db/seed.js';
 import { userQueries, UserRow } from '../db/queries/userQueries.js';
 import { calendarQueries } from '../db/queries/calendarQueries.js';
+import { scheduleQueries } from '../db/queries/scheduleQueries.js';
 
 function toMinutes(timeStr: string): number {
   const [hours, mins] = timeStr.split(':').map(Number);
@@ -286,8 +287,14 @@ export class CalendarService {
     const isMock = isUsingMockAgent();
 
     if (isMacroPivot) {
-      // 1. Invalidate and clear all persisted schedule events and reset pinned courses (clean slate)
+      // 1. Invalidate and clear all persisted schedule events and non-imported user_schedule rows
       calendarQueries.deleteUserCalendarEvents(userId);
+      const existingSchedule = scheduleQueries.getScheduleByUserId(userId);
+      for (const item of existingSchedule) {
+        if (!item.isImported) {
+          scheduleQueries.deleteScheduleEvent(item.id, userId);
+        }
+      }
 
       // 2. In mock / offline mode, immediately generate fresh baseline schedule matching the new macro parameters
       if (isMock) {

@@ -1,5 +1,8 @@
+import json
+import os
 import re
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
@@ -7,8 +10,166 @@ from bs4 import BeautifulSoup, Tag
 DEFAULT_DEGREES_INDEX_URL = (
     "https://catalog.ucsc.edu/en/current/general-catalog/academic-programs/bachelors-degrees"
 )
+DEFAULT_DEGREE_GROUPS_PATH = os.path.join(
+    Path(__file__).resolve().parents[1], "data", "degree_course_groups.json"
+)
 MAX_WORDS = 350
 OVERLAP = 50
+
+DEGREE_GROUP_SCORES: Dict[str, int] = {
+    "LOWER_DIVISION": 1000,
+    "UPPER_DIVISION": 800,
+    "COMPREHENSIVE": 600,
+    "DC": 500,
+    "ELECTIVES": 400,
+    "OTHER": 10,
+}
+
+_COURSE_CODE_RE = re.compile(r"\b([A-Z]{2,5})\s*(\d+[A-Z]*)\b")
+_ROMAN_NUMERALS = {"II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII"}
+
+
+def _classify_degree_heading(heading_text: str) -> Optional[str]:
+    low = heading_text.strip().lower()
+    if not low:
+        return None
+    if "disciplinary communication" in low or "(dc)" in low or low == "dc requirement":
+        return "DC"
+    if (
+        "comprehensive" in low
+        or "senior exit" in low
+        or "capstone" in low
+        or "exit requirement" in low
+    ):
+        return "COMPREHENSIVE"
+    if "elective" in low:
+        return "ELECTIVES"
+    if "lower-division" in low or "lower division" in low or "foundation" in low:
+        return "LOWER_DIVISION"
+    if (
+        "upper-division" in low
+        or "upper division" in low
+        or "core course" in low
+        or "major core" in low
+    ):
+        return "UPPER_DIVISION"
+    return None
+
+
+def _extract_codes_from_text(blob: str) -> List[str]:
+    found: List[str] = []
+    for match in _COURSE_CODE_RE.finditer(blob.upper()):
+        dept, num = match.group(1), match.group(2)
+        if dept in _ROMAN_NUMERALS:
+            continue
+        code = f"{dept} {num}"
+        if code not in found:
+            found.append(code)
+    return found
+
+
+def extract_degree_course_groups(
+    html: str,
+    degree_title: str = "",
+    url: str = "",
+) -> Dict[str, Any]:
+    """
+    Extracts structured course lists for LOWER_DIVISION, UPPER_DIVISION, COMPREHENSIVE,
+    DC, and ELECTIVES from <div id="degree-req"> <h4> / sc-RequiredCoursesHeading2 sections,
+    returning { url, groups, scores } with max score retained for multi-listed courses.
+    """
+    _ = degree_title
+    soup = BeautifulSoup(html, "html.parser")
+    root = soup.find("div", id="degree-req") or soup.find("div", id="main") or soup.body or soup
+
+    groups: Dict[str, List[str]] = {
+        "LOWER_DIVISION": [],
+        "UPPER_DIVISION": [],
+        "COMPREHENSIVE": [],
+        "DC": [],
+        "ELECTIVES": [],
+    }
+    scores: Dict[str, int] = {}
+
+    for h in root.find_all("h4"):
+        group_key = _classify_degree_heading(h.get_text(" ", strip=True))
+        if not group_key:
+            continue
+
+        section_codes: List[str] = []
+        structured_nodes: List[Tag] = []
+        fallback_texts: List[str] = []
+
+        nxt = h.find_next_sibling()
+        while nxt:
+            if isinstance(nxt, Tag):
+                if nxt.name in ("h2", "h3", "h4"):
+                    break
+                structured_nodes.extend(nxt.select("td.sc-coursenumber"))
+                if not nxt.select("td.sc-coursenumber"):
+                    structured_nodes.extend(nxt.select("a.sc-courselink"))
+                txt = nxt.get_text(" ", strip=True)
+                if txt and "except for" not in txt.lower():
+                    fallback_texts.append(txt)
+            nxt = nxt.find_next_sibling()
+
+        if structured_nodes:
+            for node in structured_nodes:
+                parent_text = node.parent.get_text(" ", strip=True).lower() if node.parent else ""
+                if "except for" in parent_text:
+                    continue
+                for code in _extract_codes_from_text(node.get_text(" ", strip=True)):
+                    if code not in section_codes:
+                        section_codes.append(code)
+        else:
+            for code in _extract_codes_from_text(" ".join(fallback_texts)):
+                if code not in section_codes:
+                    section_codes.append(code)
+
+        tier_score = DEGREE_GROUP_SCORES[group_key]
+        for code in section_codes:
+            if code not in groups[group_key]:
+                groups[group_key].append(code)
+            if tier_score > scores.get(code, 0):
+                scores[code] = tier_score
+
+    return {
+        "url": url,
+        "groups": groups,
+        "scores": scores,
+    }
+
+
+def load_degree_course_scores(major: str, json_path: Optional[str] = None) -> Dict[str, int]:
+    """Loads {course_code: group_score} for the given major from degree_course_groups.json."""
+    target = json_path or DEFAULT_DEGREE_GROUPS_PATH
+    if not major or not os.path.exists(target):
+        return {}
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    major_norm = major.strip().lower()
+    entry = None
+    for key, val in data.items():
+        if key.strip().lower() == major_norm:
+            entry = val
+            break
+    if entry is None:
+        for key, val in data.items():
+            if major_norm in key.strip().lower() or key.strip().lower() in major_norm:
+                entry = val
+                break
+    if not isinstance(entry, dict):
+        return {}
+    raw_scores = entry.get("scores", {})
+    if not isinstance(raw_scores, dict):
+        return {}
+    return {str(k).strip().upper(): int(v) for k, v in raw_scores.items()}
 
 
 def extract_degree_links(
@@ -23,7 +184,8 @@ def extract_degree_links(
     seen_urls = set()
 
     for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
+        raw_href = a.get("href")
+        href = (raw_href[0] if isinstance(raw_href, list) else str(raw_href or "")).strip()
         title = a.get_text(strip=True)
 
         if not href or not title:

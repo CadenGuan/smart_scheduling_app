@@ -50,6 +50,18 @@ function getAuthorizedUser(req: AuthenticatedRequest, res: Response): UserRow | 
   return user;
 }
 
+// Helpers
+function coerceGePreferences(prefs: any, rawGeStatus: string | null): any {
+  const normalized = prefs && typeof prefs === 'object' ? { ...prefs } : {};
+  const geStatus = readGeStatus(rawGeStatus);
+  if (geStatus.remaining.length === 0) {
+    normalized.desiredGeCount = 0;
+  } else if (normalized.desiredGeCount === undefined) {
+    normalized.desiredGeCount = 1;
+  }
+  return normalized;
+}
+
 // 1. Get User Profile (Including parsed preferences)
 router.get(
   '/:id',
@@ -58,6 +70,7 @@ router.get(
     const user = getAuthorizedUser(req, res);
     if (!user) return;
 
+    const rawPrefs = JSON.parse(user.preferences || '{}');
     res.status(200).json({
       success: true,
       data: {
@@ -71,7 +84,7 @@ router.get(
         geStatus: readGeStatus(user.ge_status),
         majorRequirementsTaken: JSON.parse(user.major_requirements_taken || '[]'),
         breaksPreference: JSON.parse(user.breaks_preference || '[]'),
-        preferences: JSON.parse(user.preferences || '{}'),
+        preferences: coerceGePreferences(rawPrefs, user.ge_status),
         createdAt: user.created_at,
         updatedAt: user.updated_at,
       },
@@ -87,7 +100,10 @@ router.get(
     const user = getAuthorizedUser(req, res);
     if (!user) return;
 
-    const preferences = user.preferences ? JSON.parse(user.preferences) : {};
+    const preferences = coerceGePreferences(
+      user.preferences ? JSON.parse(user.preferences) : {},
+      user.ge_status
+    );
     res.status(200).json({
       success: true,
       data: preferences,
@@ -105,7 +121,7 @@ router.put(
     if (!user) return;
 
     const userId = req.params.id;
-    const newPrefs = req.body;
+    const newPrefs = coerceGePreferences(req.body, user.ge_status);
     const schedulePivot = PreferenceSyncService.applyChange(
       userId,
       user,
@@ -137,18 +153,26 @@ router.put(
     if (!user) return;
 
     const userId = req.params.id;
-    const { name, standing, major, minor, intendedMajor, preferences } =
+    const { name, standing, major, minor, intendedMajor, majorRequirementsTaken, preferences } =
       req.body as UpdateUserProfile;
 
-    const validatedPreferences =
-      preferences !== undefined ? JSON.stringify(preferences) : undefined;
+    const normalizedCourses =
+      majorRequirementsTaken !== undefined
+        ? Array.from(
+            new Set(majorRequirementsTaken.map((c) => c.trim().toUpperCase()).filter(Boolean))
+          )
+        : undefined;
+
+    const coercedPrefs =
+      preferences !== undefined ? coerceGePreferences(preferences, user.ge_status) : undefined;
+    const validatedPreferences = coercedPrefs !== undefined ? JSON.stringify(coercedPrefs) : undefined;
 
     const schedulePivot = PreferenceSyncService.applyChange(
       userId,
       user,
       major,
       standing,
-      preferences,
+      coercedPrefs,
       'PREFERENCES_FORM'
     );
 
@@ -158,6 +182,8 @@ router.put(
       major,
       minor,
       intended_major: intendedMajor,
+      major_requirements_taken:
+        normalizedCourses !== undefined ? JSON.stringify(normalizedCourses) : undefined,
       preferences: validatedPreferences,
     });
 
@@ -172,6 +198,8 @@ router.put(
         major: updated!.major,
         minor: updated!.minor,
         intendedMajor: updated!.intended_major,
+        geStatus: readGeStatus(updated!.ge_status),
+        majorRequirementsTaken: JSON.parse(updated!.major_requirements_taken || '[]'),
         preferences: updated!.preferences ? JSON.parse(updated!.preferences) : {},
         updatedAt: updated!.updated_at,
       },
@@ -222,7 +250,10 @@ router.post(
     const userId = req.params.id;
     const body = req.body || {};
     const profile = body.profile || {};
-    const preferences = body.preferences || {};
+    const nextGeStatusStr = body.geStatus
+      ? JSON.stringify(body.geStatus)
+      : (user.ge_status ?? null);
+    const preferences = coerceGePreferences(body.preferences || {}, nextGeStatusStr);
 
     userQueries.updateUserProfile(userId, {
       name: profile.name ?? user.name,

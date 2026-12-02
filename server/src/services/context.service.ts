@@ -1,8 +1,17 @@
 import { userQueries } from '../db/queries/userQueries.js';
 import { progressQueries } from '../db/queries/progressQueries.js';
 import { conversationQueries } from '../db/queries/conversationQueries.js';
+import { scheduleQueries } from '../db/queries/scheduleQueries.js';
 import { CalendarService } from './calendar.service.js';
 import { normalizeGeStatus } from 'shared';
+
+export interface PendingGeInterrupt {
+  kind: 'GE_PREFERENCE';
+  originalPrompt: string;
+  desiredGeCount: number;
+  remainingGes: string[];
+  createdAt: string;
+}
 
 export interface AssembledContext {
   student: {
@@ -23,6 +32,8 @@ export interface AssembledContext {
     earliestStartTime?: string;
     latestEndTime?: string;
     maxBackToBackHours?: number;
+    desiredGeCount: number;
+    preferredTimeGapMinutes?: number | null;
   };
   currentSchedule: any[];
   history: Array<{
@@ -30,6 +41,7 @@ export interface AssembledContext {
     content: string;
     createdAt: string;
   }>;
+  pendingInterrupt?: PendingGeInterrupt | null;
 }
 
 export class ContextService {
@@ -111,10 +123,70 @@ export class ContextService {
       createdAt: m.created_at,
     }));
 
+    let pendingInterrupt: PendingGeInterrupt | null = null;
+    for (let i = rawHistory.length - 1; i >= 0; i--) {
+      const msg = rawHistory[i];
+      if (!msg.metadata) continue;
+      try {
+        const meta = JSON.parse(msg.metadata);
+        if (msg.sender === 'SYSTEM' && meta?.kind === 'PREFERENCE_PIVOT') {
+          pendingInterrupt = null;
+          break;
+        }
+        if (msg.sender === 'AGENT') {
+          pendingInterrupt =
+            meta?.pendingInterrupt && meta.pendingInterrupt.kind === 'GE_PREFERENCE'
+              ? meta.pendingInterrupt
+              : null;
+          break;
+        }
+      } catch {
+        // Ignore malformed metadata JSON
+      }
+    }
+
+    const rawDesiredGe = userPreferences.desiredGeCount ?? draftAnswers.desiredGeCount;
+    const desiredGeCount =
+      geStatus.remaining.length === 0 ? 0 : typeof rawDesiredGe === 'number' ? rawDesiredGe : 1;
+    const preferredTimeGapMinutes =
+      userPreferences.preferredTimeGapMinutes ?? draftAnswers.preferredTimeGapMinutes ?? null;
+
     let currentSchedule: any[] = [];
     try {
+      const savedSchedule = scheduleQueries.getScheduleByUserId(userId);
       const preview = CalendarService.getPreview(userId);
-      if (preview && preview.events && preview.events.length > 0) {
+      const busyPreviewEvents = (preview?.events || []).filter(
+        (e) => e.type === 'GOOGLE_CALENDAR_BUSY' && e.id !== 'gcal-work-shift'
+      );
+
+      if (savedSchedule.length > 0) {
+        const dayExpand: Record<string, string> = {
+          M: 'Monday',
+          Tu: 'Tuesday',
+          W: 'Wednesday',
+          Th: 'Thursday',
+          F: 'Friday',
+        };
+        currentSchedule = savedSchedule.map((item) => ({
+          id: item.id,
+          code: item.courseCode,
+          courseCode: item.courseCode,
+          title: item.title,
+          type: item.isImported ? 'GOOGLE_CALENDAR_BUSY' : 'MAJOR',
+          days: String(item.days || '')
+            .split(',')
+            .map((d) => dayExpand[d.trim()] || d.trim())
+            .filter(Boolean),
+          startTime: item.startTime,
+          endTime: item.endTime,
+          isImported: item.isImported,
+        }));
+        for (const busy of busyPreviewEvents) {
+          if (!currentSchedule.some((ev) => ev.id === busy.id)) {
+            currentSchedule.push(busy);
+          }
+        }
+      } else if (preview && preview.events && preview.events.length > 0) {
         currentSchedule = preview.events.filter(
           (e) => e.type !== 'GOOGLE_CALENDAR_BUSY' || e.id !== 'gcal-work-shift'
         );
@@ -142,9 +214,12 @@ export class ContextService {
         earliestStartTime: userPreferences.earliestStartTime,
         latestEndTime: userPreferences.latestEndTime,
         maxBackToBackHours: userPreferences.maxBackToBackHours,
+        desiredGeCount,
+        preferredTimeGapMinutes,
       },
       currentSchedule,
       history,
+      pendingInterrupt,
     };
   }
 }

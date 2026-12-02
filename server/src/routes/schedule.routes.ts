@@ -3,7 +3,10 @@ import { requireAuth, AuthenticatedRequest } from '../middleware/auth.middleware
 import { validateBody } from '../middleware/validate.middleware.js';
 import { CreateScheduleEventRequestSchema, UpdateScheduleEventRequestSchema } from 'shared';
 import { scheduleQueries } from '../db/queries/scheduleQueries.js';
-import { SyncEngineService } from '../services/syncEngine.service.js';
+import {
+  syncUserCalendarFromSchedule,
+  validateScheduleEventConstraints,
+} from '../services/scheduleConstraint.service.js';
 
 const router = Router();
 
@@ -34,12 +37,22 @@ router.post(
       return;
     }
 
-    const created = scheduleQueries.createScheduleEvent(userId, req.body);
+    if (!req.body.isImported && req.body.enforceConstraints) {
+      const check = validateScheduleEventConstraints(userId, req.body);
+      if (!check.valid) {
+        res.status(409).json({
+          success: false,
+          error: 'CONSTRAINT_VIOLATION',
+          message: check.reason || 'Schedule constraint violation',
+        });
+        return;
+      }
+    }
 
-    // Trigger asynchronous background sync if enabled and connected
-    try {
-      SyncEngineService.triggerBackgroundSync(userId);
-    } catch {}
+    const created = scheduleQueries.createScheduleEvent(userId, req.body);
+    if (!created.isImported) {
+      syncUserCalendarFromSchedule(userId);
+    }
 
     res.status(201).json({
       success: true,
@@ -60,6 +73,38 @@ router.put(
       return;
     }
 
+    const existingItem = scheduleQueries.getScheduleEventById(req.params.id, userId);
+    if (!existingItem) {
+      res.status(404).json({
+        success: false,
+        error: 'EVENT_NOT_FOUND',
+        message: 'Event not found or unauthorized',
+      });
+      return;
+    }
+
+    if (!existingItem.isImported && req.body.enforceConstraints) {
+      const check = validateScheduleEventConstraints(
+        userId,
+        {
+          courseCode: existingItem.courseCode,
+          days: req.body.days ?? existingItem.days,
+          startTime: req.body.startTime ?? existingItem.startTime,
+          endTime: req.body.endTime ?? existingItem.endTime,
+          isImported: existingItem.isImported,
+        },
+        existingItem.id
+      );
+      if (!check.valid) {
+        res.status(409).json({
+          success: false,
+          error: 'CONSTRAINT_VIOLATION',
+          message: check.reason || 'Schedule constraint violation',
+        });
+        return;
+      }
+    }
+
     const updated = scheduleQueries.updateScheduleEvent(req.params.id, userId, req.body);
     if (!updated) {
       res.status(404).json({
@@ -69,11 +114,9 @@ router.put(
       });
       return;
     }
-
-    // Trigger asynchronous background sync
-    try {
-      SyncEngineService.triggerBackgroundSync(userId);
-    } catch {}
+    if (!updated.isImported) {
+      syncUserCalendarFromSchedule(userId);
+    }
 
     res.status(200).json({
       success: true,
@@ -90,6 +133,7 @@ router.delete('/:id', requireAuth, (req: AuthenticatedRequest, res: Response) =>
     return;
   }
 
+  const existing = scheduleQueries.getScheduleEventById(req.params.id, userId);
   const deleted = scheduleQueries.deleteScheduleEvent(req.params.id, userId);
   if (!deleted) {
     res.status(404).json({
@@ -98,6 +142,10 @@ router.delete('/:id', requireAuth, (req: AuthenticatedRequest, res: Response) =>
       message: 'Event not found or unauthorized',
     });
     return;
+  }
+
+  if (existing && !existing.isImported) {
+    syncUserCalendarFromSchedule(userId);
   }
 
   res.status(200).json({

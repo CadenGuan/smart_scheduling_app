@@ -45,6 +45,7 @@ export class AgentService {
           preferences: context.preferences,
           currentSchedule: context.currentSchedule,
           history: context.history,
+          pendingInterrupt: context.pendingInterrupt ?? null,
           sessionToken,
           useMock,
           nodeApiUrl: `http://localhost:${config.PORT}`,
@@ -64,10 +65,19 @@ export class AgentService {
         throw new Error(result.error || 'Invalid response from agent service');
       }
 
+      const rawMeta =
+        result.data.metadata && typeof result.data.metadata === 'object'
+          ? result.data.metadata
+          : {};
+
       return {
         response: result.data.response,
         toolCalls: result.data.toolCalls || [],
-        metadata: { model: result.data.model || 'slug-advisor' },
+        metadata: {
+          ...rawMeta,
+          model: result.data.model || rawMeta.model || 'slug-advisor',
+          pendingInterrupt: rawMeta.pendingInterrupt ?? null,
+        },
         proposedCourses: Array.isArray(result.data.proposedCourses)
           ? result.data.proposedCourses
           : [],

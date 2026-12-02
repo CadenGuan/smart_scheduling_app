@@ -12,6 +12,28 @@ _STRICT_COURSE_CODE_RE = re.compile(r"^([A-Z]{2,5})\s*(\d+[A-Z]*)$")
 # Active DAG loaded from JSON
 _ACTIVE_COURSE_DAG: Dict[str, Any] = {}
 
+# Direct higher-level courses that unambiguously imply lower-division prerequisites
+# (e.g. multivariable calculus MATH 23A/23B requires single-variable Calc II MATH 19B/20B or AP BC).
+_IMPLIED_PREREQUISITES: Dict[str, Set[str]] = {
+    "MATH 11B": {"MATH 11A"},
+    "MATH 19B": {"MATH 19A"},
+    "MATH 20B": {"MATH 20A"},
+    "MATH 22": {"MATH 19B", "MATH 19A"},
+    "MATH 23A": {"MATH 19B", "MATH 19A"},
+    "MATH 23B": {"MATH 23A", "MATH 19B", "MATH 19A"},
+    "AM 10": {"MATH 19A"},
+    "AM 20": {"MATH 19B", "MATH 19A"},
+    "AM 30": {"MATH 19B", "MATH 19A", "AM 10"},
+}
+
+
+def expand_completed_courses(completed_courses: Union[Set[str], List[str]]) -> Set[str]:
+    """Expands explicitly completed courses with unambiguously satisfied lower-sequence prerequisites."""
+    expanded = {str(c).strip().upper() for c in (completed_courses or []) if str(c).strip()}
+    for course in list(expanded):
+        expanded.update(_IMPLIED_PREREQUISITES.get(course, set()))
+    return expanded
+
 
 def load_course_dag(json_path: Optional[str] = None) -> Dict[str, Any]:
     """Loads the prerequisite logic tree DAG from JSON file."""
@@ -41,7 +63,7 @@ def is_eligible(node: Any, completed_courses: Union[Set[str], List[str]]) -> boo
     if not node:
         return True
 
-    completed_set = {c.strip().upper() for c in completed_courses}
+    completed_set = expand_completed_courses(completed_courses)
 
     if isinstance(node, str):
         return node.strip().upper() in completed_set
@@ -114,6 +136,68 @@ def filter_course_only_dag(dag: Dict[str, Any]) -> Dict[str, Any]:
     return {k: strip_non_course_prereqs(v) for k, v in dag.items()}
 
 
+def _extract_dag_prereq_codes(node: Any) -> Set[str]:
+    clean = strip_non_course_prereqs(node)
+    found: Set[str] = set()
+    if isinstance(clean, str):
+        found.add(clean)
+    elif isinstance(clean, dict):
+        if clean.get("type") == "COURSE" and isinstance(clean.get("course"), str):
+            found.add(clean["course"])
+        for key in ("courses", "options", "root_group"):
+            val = clean.get(key)
+            if isinstance(val, list):
+                for item in val:
+                    found.update(_extract_dag_prereq_codes(item))
+            elif val is not None:
+                found.update(_extract_dag_prereq_codes(val))
+    return found
+
+
+def calculate_dag_depth(dag: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    """
+    Computes each course's maximum downstream depth starting recursively from terminal
+    courses (courses that are not prerequisites for any other course).
+    """
+    active = dag if dag is not None else (_ACTIVE_COURSE_DAG or load_course_dag())
+    dependents: Dict[str, Set[str]] = {}
+    all_nodes: Set[str] = set()
+
+    for course_code, tree in active.items():
+        norm_target = str(course_code).strip().upper()
+        all_nodes.add(norm_target)
+        dependents.setdefault(norm_target, set())
+        for prereq in _extract_dag_prereq_codes(tree):
+            all_nodes.add(prereq)
+            dependents.setdefault(prereq, set()).add(norm_target)
+
+    memo: Dict[str, int] = {}
+
+    def _depth(node: str, visiting: Set[str]) -> int:
+        if node in memo:
+            return memo[node]
+        children = dependents.get(node, set())
+        if not children:
+            memo[node] = 0
+            return 0
+        best = 0
+        next_visiting = visiting | {node}
+        for child in children:
+            if child in next_visiting:
+                continue
+            cand = 1 + _depth(child, next_visiting)
+            if cand > best:
+                best = cand
+        memo[node] = best
+        return best
+
+    # Traverse starting from terminal courses cleanly (and cover any cyclic components)
+    for node in sorted(all_nodes):
+        if node not in memo:
+            _depth(node, set())
+    return memo
+
+
 def _collect_other_descriptions(node: Any) -> List[str]:
     """Collects non-course ('OTHER') requirement descriptions from a prerequisite tree."""
     found: List[str] = []
@@ -152,6 +236,32 @@ def format_node_requirements(node: Any) -> str:
             options = node.get("options", [])
             return " OR ".join(f"{format_node_requirements(o)}" for o in options)
     return str(node)
+
+
+def get_unmet_requirement_clauses(
+    node: Any, completed_courses: Union[Set[str], List[str]]
+) -> List[str]:
+    """Returns human-readable clauses for the specific prerequisite branches not yet satisfied."""
+    if not node or is_eligible(node, completed_courses):
+        return []
+    if isinstance(node, str):
+        return [node.strip()]
+    if isinstance(node, dict):
+        node_type = str(node.get("type", "")).upper()
+        if node_type == "COURSE":
+            course_name = str(node.get("course", "")).strip()
+            return [course_name] if course_name else []
+        if node_type == "OTHER":
+            desc = str(node.get("description", "")).strip()
+            return [f"[Non-course: {desc}]"] if desc else []
+        if node_type == "AND":
+            unmet: List[str] = []
+            for item in node.get("courses", []):
+                unmet.extend(get_unmet_requirement_clauses(item, completed_courses))
+            return list(dict.fromkeys(unmet))
+        if node_type == "OR":
+            return [format_node_requirements(node)]
+    return [format_node_requirements(node)]
 
 
 def evaluate_course_eligibility(target_course: str, completed_courses: List[str]) -> Dict[str, Any]:
@@ -205,12 +315,17 @@ def evaluate_course_eligibility(target_course: str, completed_courses: List[str]
             "requirements": req_str,
         }
     else:
+        unmet_clauses = get_unmet_requirement_clauses(root, completed_courses)
+        unmet_summary = "; ".join(unmet_clauses) if unmet_clauses else req_str
         return {
             "course_code": target,
             "is_eligible": False,
             "status": "NOT_ELIGIBLE",
-            "message": f"Student is NOT eligible for {target}. Required: {req_str}.{other_note}",
-            "unmetPrerequisites": [req_str],
+            "message": (
+                f"Student is NOT eligible for {target}. Missing: {unmet_summary}. "
+                f"Full requirements: {req_str}.{other_note}"
+            ),
+            "unmetPrerequisites": unmet_clauses or [req_str],
             "otherRequirements": other_reqs,
             "requirements": req_str,
         }
@@ -300,9 +415,10 @@ _DAG_INSTANCE = build_ucsc_cs_dag()
 
 def get_prerequisite_chain(target_course: str, completed_courses: List[str]) -> Dict[str, Any]:
     target = target_course.strip().upper()
-    completed_set = {c.strip().upper() for c in completed_courses}
+    raw_completed_set = {c.strip().upper() for c in completed_courses}
+    completed_set = expand_completed_courses(completed_courses)
 
-    if target in completed_set:
+    if target in raw_completed_set:
         return {
             "target": target,
             "status": "ALREADY_COMPLETED",

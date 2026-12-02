@@ -252,6 +252,115 @@ class TestDAGSolver(unittest.TestCase):
         self.assertFalse(res_am["is_eligible"])
         self.assertIn("Entry Level Writing", res_am.get("otherRequirements", []))
 
+    def test_calculate_dag_depth_terminal_to_prereq(self):
+        from agent.dag_solver import calculate_dag_depth
+
+        dag = {
+            "CSE 20": {"root_group": {"type": "AND", "courses": []}},
+            "CSE 30": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [{"type": "COURSE", "course": "CSE 20"}],
+                }
+            },
+            "CSE 13S": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [{"type": "COURSE", "course": "CSE 30"}],
+                }
+            },
+            "CSE 101": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [
+                        {"type": "COURSE", "course": "CSE 13S"},
+                        {"type": "OTHER", "description": "Instructor consent"},
+                    ],
+                }
+            },
+            "CSE 102": {
+                "root_group": {
+                    "type": "AND",
+                    "courses": [{"type": "COURSE", "course": "CSE 101"}],
+                }
+            },
+            "CSE 40": {"root_group": {"type": "AND", "courses": []}},
+            "CSE 140": {
+                "root_group": {
+                    "type": "OR",
+                    "options": [
+                        {"type": "COURSE", "course": "CSE 40"},
+                        {"type": "COURSE", "course": "CSE 101"},
+                    ],
+                }
+            },
+        }
+        depths = calculate_dag_depth(dag)
+        # Terminal courses (no dependents): CSE 102, CSE 140 -> depth 0
+        self.assertEqual(depths["CSE 102"], 0)
+        self.assertEqual(depths["CSE 140"], 0)
+        # CSE 30 -> CSE 13S -> CSE 101 -> CSE 102 (depth 3); CSE 40 -> CSE 140 (depth 1)
+        self.assertEqual(depths["CSE 101"], 1)
+        self.assertEqual(depths["CSE 13S"], 2)
+        self.assertEqual(depths["CSE 30"], 3)
+        self.assertEqual(depths["CSE 40"], 1)
+        self.assertGreater(depths["CSE 30"], depths["CSE 40"])
+
+        # Cycle safety check (A <-> B)
+        cyclic = {
+            "A 1": {
+                "root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "B 1"}]}
+            },
+            "B 1": {
+                "root_group": {"type": "AND", "courses": [{"type": "COURSE", "course": "A 1"}]}
+            },
+        }
+        cycle_depths = calculate_dag_depth(cyclic)
+        self.assertIn("A 1", cycle_depths)
+
+    def test_implied_math_prerequisites_and_unmet_clauses(self):
+        from agent.dag_solver import expand_completed_courses, get_unmet_requirement_clauses
+
+        # Completing MATH 23A / MATH 23B satisfies MATH 19A / MATH 19B prerequisites
+        expanded = expand_completed_courses(["CSE 12", "MATH 23A"])
+        self.assertIn("MATH 19A", expanded)
+        self.assertIn("MATH 19B", expanded)
+
+        # Evaluate CSE 101 in the live course_dag.json with user's exact courses + MATH 23A/23B
+        set_active_dag(load_course_dag())
+        res_ok = evaluate_course_eligibility(
+            "CSE 101",
+            [
+                "CSE 12",
+                "CSE 13S",
+                "CSE 16",
+                "CSE 20",
+                "CSE 40",
+                "MATH 23A",
+                "MATH 23B",
+                "MATH 21",
+                "CSE 30",
+            ],
+        )
+        self.assertTrue(res_ok["is_eligible"])
+        self.assertEqual(res_ok["unmetPrerequisites"], [])
+
+        # When only CSE 30 is missing, unmetPrerequisites isolates CSE 30 cleanly
+        res_missing = evaluate_course_eligibility(
+            "CSE 101",
+            ["CSE 12", "CSE 13S", "CSE 16", "MATH 23A"],
+        )
+        self.assertFalse(res_missing["is_eligible"])
+        self.assertEqual(res_missing["unmetPrerequisites"], ["CSE 30"])
+        self.assertIn("Missing: CSE 30", res_missing["message"])
+        self.assertEqual(
+            get_unmet_requirement_clauses(
+                load_course_dag()["CSE 101"]["root_group"],
+                ["CSE 12", "CSE 13S", "CSE 16", "MATH 23A"],
+            ),
+            ["CSE 30"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

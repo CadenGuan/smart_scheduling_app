@@ -1,3 +1,4 @@
+import json
 import os
 
 import requests
@@ -9,14 +10,16 @@ from agent.chroma_rag import (
     get_or_create_collection,
 )
 from agent.degree_scraper import (
+    DEFAULT_DEGREE_GROUPS_PATH,
     DEFAULT_DEGREES_INDEX_URL,
     extract_degree_chunks_from_html,
+    extract_degree_course_groups,
     extract_degree_links,
 )
 
 
 class Command(BaseCommand):
-    help = "Scrapes UCSC bachelor's degree requirements, chunks on .expand and headings, and indexes into ChromaDB."
+    help = "Scrapes UCSC bachelor's degree requirements, extracts course score groups JSON, and indexes chunks into ChromaDB."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -38,6 +41,12 @@ class Command(BaseCommand):
             help="Path to ChromaDB persistent storage directory",
         )
         parser.add_argument(
+            "--groups-path",
+            type=str,
+            default=DEFAULT_DEGREE_GROUPS_PATH,
+            help="Path to write structured degree_course_groups.json",
+        )
+        parser.add_argument(
             "--fixture-path",
             type=str,
             default=None,
@@ -51,6 +60,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         db_path = options["db_path"]
+        groups_path = options["groups_path"]
         limit = options["limit"]
         fixture_path = options["fixture_path"]
         force_mock = options["force_mock"]
@@ -59,6 +69,7 @@ class Command(BaseCommand):
         collection = get_or_create_collection(db_path=db_path, force_mock=force_mock)
 
         all_chunks = []
+        degree_groups = {}
 
         if fixture_path and os.path.exists(fixture_path):
             self.stdout.write(
@@ -66,13 +77,19 @@ class Command(BaseCommand):
             )
             with open(fixture_path, "r", encoding="utf-8") as f:
                 html = f.read()
+            fixture_url = "https://catalog.ucsc.edu/en/current/general-catalog/academic-units/baskin-engineering/computer-science-and-engineering/computer-science-bs/"
             chunks = extract_degree_chunks_from_html(
                 html=html,
                 degree_title="Computer Science B.S.",
                 concentration="General",
-                url="https://catalog.ucsc.edu/en/current/general-catalog/academic-units/baskin-engineering/computer-science-and-engineering/computer-science-bs/",
+                url=fixture_url,
             )
             all_chunks.extend(chunks)
+            degree_groups["Computer Science B.S."] = extract_degree_course_groups(
+                html=html,
+                degree_title="Computer Science B.S.",
+                url=fixture_url,
+            )
         else:
             url = options["url"]
             self.stdout.write(self.style.NOTICE(f"[*] Fetching degree index from {url}..."))
@@ -99,15 +116,26 @@ class Command(BaseCommand):
                             url=item["url"],
                         )
                         all_chunks.extend(chunks)
+                        degree_groups[item["title"]] = extract_degree_course_groups(
+                            html=deg_resp.text,
+                            degree_title=item["title"],
+                            url=item["url"],
+                        )
             except Exception as e:
                 self.stderr.write(self.style.ERROR(f"[!] Error fetching catalog live: {e}"))
                 return
+
+        if degree_groups:
+            os.makedirs(os.path.dirname(os.path.abspath(groups_path)), exist_ok=True)
+            with open(groups_path, "w", encoding="utf-8") as gf:
+                json.dump(degree_groups, gf, indent=2)
 
         added_count = add_degree_chunks(
             all_chunks, collection=collection, db_path=db_path, force_mock=force_mock
         )
         self.stdout.write(
             self.style.SUCCESS(
-                f"[✓] Successfully indexed {added_count} chunks into ChromaDB at {db_path}."
+                f"[✓] Successfully indexed {added_count} chunks into ChromaDB at {db_path} "
+                f"and wrote {len(degree_groups)} degree group maps to {groups_path}."
             )
         )
