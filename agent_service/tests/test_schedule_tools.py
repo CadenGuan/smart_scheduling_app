@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,11 @@ from agent.tools import (
 
 class TestScheduleTools(unittest.TestCase):
     def setUp(self):
+        env_patcher = patch.dict(os.environ, {}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        os.environ.pop("NODE_API_URL", None)
+
         self.student = {"userId": "usr_123", "name": "Sammy Slug", "major": "Computer Science B.S."}
         self.preferences = {"majorRequirementsTaken": ["CSE 20", "MATH 19A"]}
         self.schedule = [

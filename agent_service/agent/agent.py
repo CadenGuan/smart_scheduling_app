@@ -6,7 +6,9 @@ from typing import Any, Dict, List, Optional
 
 from agent_api.prompt_builder import build_system_prompt, format_history_messages
 
+from .catalog_dao import get_offered_course_codes, search_courses_in_catalog
 from .chroma_rag import search_ge_courses_by_description
+from .dag_solver import load_course_dag
 from .mock_agent import run_mock_agent
 from .tools import (
     get_course_catalog,
@@ -14,16 +16,159 @@ from .tools import (
     is_course_requested_or_pinned,
     set_tool_context,
     solve_schedule_tool,
+    update_preferences,
 )
 
 _ROMAN_PREFIXES = {"II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII"}
+_NON_COURSE_PREFIXES = _ROMAN_PREFIXES | {
+    "TO",
+    "FROM",
+    "AT",
+    "IN",
+    "ON",
+    "BY",
+    "OR",
+    "OF",
+    "AS",
+    "IS",
+    "BE",
+    "IF",
+    "DO",
+    "GO",
+    "SO",
+    "NO",
+    "PM",
+    "LAB",
+    "SEC",
+    "ROOM",
+    "UNIT",
+    "UNITS",
+    "STEP",
+    "STAGE",
+    "PART",
+    "ITEM",
+    "PAGE",
+    "LINE",
+    "TERM",
+    "FALL",
+    "MAY",
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
+    "MON",
+    "TUE",
+    "WED",
+    "THU",
+    "FRI",
+    "SAT",
+    "SUN",
+    "TOP",
+    "MAX",
+    "MIN",
+    "PER",
+    "VIA",
+    "DAY",
+    "HRS",
+    "HOUR",
+    "WEEK",
+    "YEAR",
+    "QUIZ",
+    "EXAM",
+    "HW",
+    "CODE",
+    "LIST",
+    "PLAN",
+    "WITH",
+    "THAN",
+    "THEN",
+    "WHEN",
+    "THIS",
+    "THAT",
+    "OVER",
+    "INTO",
+    "UPON",
+    "NEAR",
+    "TILL",
+    "UNTIL",
+    "AFTER",
+    "FOR",
+    "THE",
+    "AND",
+    "NOT",
+    "BUT",
+    "ALL",
+    "ANY",
+    "ONE",
+    "TWO",
+    "SIX",
+    "TEN",
+    "ONLY",
+    "JUST",
+    "EVEN",
+    "ALSO",
+    "TAKE",
+    "TOOK",
+    "NEED",
+    "WANT",
+    "ADD",
+    "DROP",
+    "SWAP",
+}
+_DAG_SUBJECT_CACHE: Optional[set[str]] = None
 
 
-def _extract_explicit_course_codes(text: str) -> List[str]:
+def _get_known_subject_prefixes() -> set[str]:
+    global _DAG_SUBJECT_CACHE
+    if _DAG_SUBJECT_CACHE is None:
+        dag = load_course_dag()
+        courses_map = dag.get("courses", dag) if isinstance(dag, dict) else {}
+        dag_subjects: set[str] = set()
+        if isinstance(courses_map, dict):
+            for key in courses_map:
+                parts = str(key).strip().upper().split()
+                if parts and parts[0].isalpha():
+                    dag_subjects.add(parts[0])
+        _DAG_SUBJECT_CACHE = dag_subjects
+    offered_subjects = {
+        parts[0]
+        for code in get_offered_course_codes()
+        if (parts := str(code).strip().upper().split()) and parts[0].isalpha()
+    }
+    return _DAG_SUBJECT_CACHE | offered_subjects
+
+
+def _extract_explicit_course_codes(
+    text: str,
+    *,
+    case_sensitive_prose: bool = False,
+    known_subjects_only: bool = False,
+) -> List[str]:
+    if not text:
+        return []
+    scan_text = text if case_sensitive_prose else text.upper()
+    pattern = (
+        r"\b([A-Z]{2,5})\s*(\d+[A-Za-z]*)\b(?!\s*[:%])"
+        if case_sensitive_prose
+        else r"\b([A-Z]{2,5})\s*(\d+[A-Z]*)\b(?!\s*[:%])"
+    )
+    known_subjects = _get_known_subject_prefixes() if known_subjects_only else set()
+
     found: List[str] = []
-    for match in re.finditer(r"\b([A-Z]{2,5})\s*(\d+[A-Z]*)\b", text.upper()):
-        dept, num = match.group(1), match.group(2)
-        if dept in _ROMAN_PREFIXES:
+    for match in re.finditer(pattern, scan_text):
+        dept, num = match.group(1), match.group(2).upper()
+        if dept in _NON_COURSE_PREFIXES:
+            continue
+        if dept == "AM" and re.search(r"\b\d{1,2}:\d{2}\s*$", scan_text[: match.start()]):
+            continue
+        if known_subjects and dept not in known_subjects:
             continue
         code = f"{dept} {num}"
         if code not in found:
@@ -46,7 +191,7 @@ def _detect_reported_completed_courses(prompt: str) -> List[str]:
             maxsplit=1,
             flags=re.IGNORECASE,
         )[0]
-        for code in _extract_explicit_course_codes(clause):
+        for code in _extract_explicit_course_codes(clause, known_subjects_only=True):
             if code not in reported:
                 reported.append(code)
     return reported
@@ -95,7 +240,7 @@ def _is_unconstrained_schedule_request(prompt: str) -> bool:
     )
     if not wants_schedule:
         return False
-    if _extract_explicit_course_codes(prompt):
+    if _extract_explicit_course_codes(prompt, known_subjects_only=True):
         return False
     if re.search(r"\b(about|topic|no preference|no ge|without ge)\b", low):
         return False
@@ -134,6 +279,143 @@ def _is_unrelated_question(prompt: str) -> bool:
             low,
         )
     )
+
+
+def _sync_requested_locked_courses(
+    prompt: str,
+    preferences: Dict[str, Any],
+    tool_calls_executed: List[Dict[str, Any]],
+) -> None:
+    """
+    Ensures courses explicitly requested/added in a feasible live solver turn are cumulatively
+    locked via `update_preferences(add_locked_courses=...)`, even if the LLM passed them only to
+    `solve_schedule_tool(required_courses=...)`, while never re-locking excluded/removed courses.
+    """
+    has_feasible_solve = False
+    solver_req_codes: List[str] = []
+    blocked_codes: set[str] = {
+        c
+        for raw in (
+            list(preferences.get("sessionExcludedCourses") or [])
+            + list(preferences.get("excludedCourses") or [])
+        )
+        for c in _extract_explicit_course_codes(str(raw))
+    }
+    cleared_locks = False
+
+    for tc in tool_calls_executed:
+        tname = tc.get("tool")
+        targs = tc.get("args") or {}
+        if tname in ("update_preferences", "update_schedule_preferences"):
+            if targs.get("clear_locked_courses"):
+                cleared_locks = True
+            for key in (
+                "remove_locked_courses",
+                "add_session_excluded_courses",
+                "add_excluded_courses",
+            ):
+                for raw in targs.get(key) or []:
+                    blocked_codes.update(_extract_explicit_course_codes(str(raw)))
+        elif tname in ("solve_schedule_tool", "solve_schedule"):
+            parsed_out = None
+            raw_out = tc.get("output")
+            if isinstance(raw_out, str):
+                try:
+                    parsed_out = json.loads(raw_out)
+                except Exception:
+                    parsed_out = None
+            elif isinstance(raw_out, dict):
+                parsed_out = raw_out
+            if isinstance(parsed_out, dict) and parsed_out.get("status") in ("OPTIMAL", "FEASIBLE"):
+                has_feasible_solve = True
+                for raw_req in targs.get("required_courses") or []:
+                    for norm in _extract_explicit_course_codes(str(raw_req)):
+                        if norm not in solver_req_codes:
+                            solver_req_codes.append(norm)
+
+    if not has_feasible_solve or cleared_locks:
+        return
+
+    already_locked: set[str] = {
+        c
+        for raw in (preferences.get("lockedCourses") or [])
+        for c in _extract_explicit_course_codes(str(raw))
+    }
+    prompt_requested = [
+        code
+        for code in _extract_explicit_course_codes(prompt or "", known_subjects_only=True)
+        if is_course_requested_or_pinned(prompt or "", {"code": code})
+    ]
+
+    missing_to_lock: List[str] = []
+    for code in prompt_requested + solver_req_codes:
+        if code not in already_locked and code not in blocked_codes and code not in missing_to_lock:
+            missing_to_lock.append(code)
+
+    if not missing_to_lock:
+        return
+
+    out_json = update_preferences.invoke({"add_locked_courses": missing_to_lock})
+    tool_calls_executed.append(
+        {
+            "tool": "update_preferences",
+            "args": {"add_locked_courses": missing_to_lock},
+            "output": out_json,
+        }
+    )
+
+
+def _find_unoffered_suggested_courses(
+    content_text: str,
+    prompt: str,
+    preferences: Dict[str, Any],
+    schedule: List[Dict[str, Any]],
+    tool_calls_executed: List[Dict[str, Any]],
+    offered_codes: set[str],
+) -> List[str]:
+    """
+    Returns course codes mentioned in LLM prose that are NOT offered in `academic_catalog.db`
+    and were not merely echoed from the user's prompt, completed history, calendar, or error/DAG outputs.
+    """
+    if not offered_codes or not content_text:
+        return []
+
+    low_prompt = (prompt or "").lower()
+    if re.search(r"\bprereq(?:uisite)?s?\b", low_prompt) and not re.search(
+        r"\b(suggest|recommend|schedule|take|add)\b", low_prompt
+    ):
+        return []
+
+    allowed_non_db: set[str] = set(_extract_explicit_course_codes(prompt or ""))
+    for raw in preferences.get("majorRequirementsTaken") or []:
+        allowed_non_db.update(_extract_explicit_course_codes(str(raw)))
+    for raw in preferences.get("lockedCourses") or []:
+        allowed_non_db.update(_extract_explicit_course_codes(str(raw)))
+    for ev in schedule or []:
+        if isinstance(ev, dict):
+            code = str(ev.get("courseCode") or ev.get("code") or "")
+            allowed_non_db.update(_extract_explicit_course_codes(code))
+    for tc in tool_calls_executed:
+        tname = tc.get("tool")
+        tout = str(tc.get("output") or "")
+        if tname in ("find_prerequisite_path", "assess_drop_impact", "explain_course_rationale"):
+            allowed_non_db.update(_extract_explicit_course_codes(tout))
+        elif tname in ("solve_schedule_tool", "get_course_details", "get_course_sections") and any(
+            marker in tout.lower()
+            for marker in (
+                "not offered",
+                "no course details found",
+                "no active sections",
+                "infeasible",
+            )
+        ):
+            allowed_non_db.update(_extract_explicit_course_codes(tout))
+
+    unoffered: List[str] = []
+    for code in _extract_explicit_course_codes(content_text, case_sensitive_prose=True):
+        if code not in offered_codes and code not in allowed_non_db and code not in unoffered:
+            unoffered.append(code)
+    return unoffered
 
 
 def _format_solver_summary(
@@ -288,7 +570,7 @@ def run_agent(
                     "Got it — generating your schedule without a specific GE topic restriction."
                 )
             else:
-                explicit_codes = _extract_explicit_course_codes(prompt)
+                explicit_codes = _extract_explicit_course_codes(prompt, known_subjects_only=True)
                 if explicit_codes:
                     solver_kwargs["required_courses"] = explicit_codes
                     intro_note = f"Including requested course(s) **`{', '.join(explicit_codes)}`** as hard constraints."
@@ -442,6 +724,72 @@ def run_agent(
             ]
             content_text = "\n".join(text_parts)
 
+        # Validate LLM suggestions strictly against academic_catalog.db (1 corrective retry if needed)
+        offered_codes = get_offered_course_codes()
+        unoffered_in_prose = _find_unoffered_suggested_courses(
+            content_text=content_text,
+            prompt=prompt,
+            preferences=preferences if isinstance(preferences, dict) else {},
+            schedule=schedule,
+            tool_calls_executed=tool_calls_executed,
+            offered_codes=offered_codes,
+        )
+        if unoffered_in_prose:
+            current_messages.append(
+                HumanMessage(
+                    content=(
+                        f"Your previous draft recommended course(s) NOT present in `academic_catalog.db`: "
+                        f"{', '.join(unoffered_in_prose)}. Call `search_course_catalog`, `search_ge_courses_tool`, "
+                        "or `solve_schedule_tool`, and rewrite your response recommending ONLY courses "
+                        "verified to exist in `academic_catalog.db`."
+                    )
+                )
+            )
+            retry_msg = llm_with_tools.invoke(current_messages)
+            current_messages.append(retry_msg)
+            retry_tools = getattr(retry_msg, "tool_calls", None)
+            if retry_tools:
+                hop += 1
+                for tc in retry_tools:
+                    tname = tc.get("name")
+                    targs = tc.get("args", {})
+                    mt = next((t for t in tools if t.name == tname), None)
+                    try:
+                        tout = mt.invoke(targs) if mt else f"Error: Tool '{tname}' not found."
+                    except Exception as err:
+                        tout = f"Tool execution error: {err}"
+                    tool_calls_executed.append({"tool": tname, "args": targs, "output": tout})
+                    current_messages.append(
+                        ToolMessage(
+                            content=str(tout),
+                            tool_call_id=tc.get("id") or f"call-{hop}-{tname}",
+                        )
+                    )
+                retry_msg = llm_with_tools.invoke(current_messages)
+            retry_text = getattr(retry_msg, "content", "")
+            if isinstance(retry_text, list):
+                retry_text = "\n".join(
+                    (p.get("text", "") if isinstance(p, dict) else str(p)) for p in retry_text
+                ).strip()
+            elif retry_text is not None:
+                retry_text = str(retry_text).strip()
+            if retry_text:
+                content_text = retry_text
+            still_bad = _find_unoffered_suggested_courses(
+                content_text=content_text,
+                prompt=prompt,
+                preferences=preferences if isinstance(preferences, dict) else {},
+                schedule=schedule,
+                tool_calls_executed=tool_calls_executed,
+                offered_codes=offered_codes,
+            )
+            if still_bad:
+                content_text = (
+                    "⚠️ Could not verify all suggested courses against `academic_catalog.db` "
+                    f"(excluded unoffered: {', '.join(still_bad)}). "
+                    "Please ask me to search or solve from the active catalog."
+                )
+
         # Extract proposed courses matching CalendarEvent schema
         proposed_courses: List[Dict[str, Any]] = []
         course_ids_seen = set()
@@ -476,6 +824,13 @@ def run_agent(
                         if solver_batch:
                             proposed_courses = solver_batch
                             course_ids_seen = batch_ids
+
+        if used_solver and proposed_courses:
+            _sync_requested_locked_courses(
+                prompt=prompt,
+                preferences=preferences if isinstance(preferences, dict) else {},
+                tool_calls_executed=tool_calls_executed,
+            )
 
         # Prevent LLM from claiming calendar updates happened when neither solver nor schedule
         # mutation tools succeeded.
@@ -520,10 +875,12 @@ def run_agent(
                                 course_ids_seen.add(c["id"])
                                 proposed_courses.append(dict(c))
 
-            # 2. Only scan prose for mock-catalog fallback when search_course_catalog was invoked
+            # 2. Only scan prose for catalog fallback when search_course_catalog was invoked
             # (never overwrite the user's saved calendar during plain Q&A/greetings like "hi").
             if used_catalog_search:
-                catalog = get_course_catalog()
+                catalog = (
+                    search_courses_in_catalog(limit=250) if offered_codes else get_course_catalog()
+                )
                 combined_text = (str(content_text) + " " + prompt).lower()
                 for cat_course in catalog:
                     code_lower = (cat_course.get("code") or "").lower()
@@ -535,6 +892,16 @@ def run_agent(
                         ) or (id_lower and id_lower in combined_text):
                             course_ids_seen.add(cat_course["id"])
                             proposed_courses.append(dict(cat_course))
+
+            if offered_codes:
+                proposed_courses = [
+                    c
+                    for c in proposed_courses
+                    if " ".join(
+                        str(c.get("code") or c.get("courseCode") or "").strip().upper().split()
+                    )
+                    in offered_codes
+                ]
 
             # 3. Detect and set pinned status based on explicit user requests
             for candidate in proposed_courses:

@@ -49,7 +49,6 @@ export class OnboardingPageComponent extends BaseFormView<WithRouterProps, Onboa
         email: user?.email || '',
         standing: (user?.standing as Standing) || 'Junior',
         major: user?.major || 'Computer Science B.S.',
-        minor: user?.minor || '',
         intendedMajor: user?.intendedMajor || '',
         majorRequirementsTaken: [],
         geSource: 'UCSC',
@@ -262,31 +261,17 @@ export class OnboardingPageComponent extends BaseFormView<WithRouterProps, Onboa
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Minor (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Bioinformatics"
-                  value={formData.minor || ''}
-                  onChange={(e) => this.handleFieldChange('minor', e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Intended Major (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="For proposed students"
-                  value={formData.intendedMajor || ''}
-                  onChange={(e) => this.handleFieldChange('intendedMajor', e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm"
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+                Intended Major (Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="For proposed students"
+                value={formData.intendedMajor || ''}
+                onChange={(e) => this.handleFieldChange('intendedMajor', e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm"
+              />
             </div>
           </div>
         );

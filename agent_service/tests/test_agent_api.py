@@ -1,4 +1,5 @@
 import json
+import os
 import re
 
 from django.test import Client, TestCase
@@ -102,6 +103,7 @@ class AgentApiTests(TestCase):
         prompt = build_system_prompt(student, preferences, schedule)
         self.assertIn("Sammy Slug", prompt)
         self.assertIn("Computer Science B.S.", prompt)
+        self.assertNotIn("Minor:", prompt)
         self.assertIn("19", prompt)
         self.assertIn("TA, PE", prompt)
         self.assertIn("CSE 101", prompt)
@@ -122,6 +124,7 @@ class AgentApiTests(TestCase):
 
         profile_json = json.loads(inspect_student_profile.invoke({}))
         self.assertEqual(profile_json["standing"], "Senior")
+        self.assertNotIn("minor", profile_json)
 
         ge_json = json.loads(query_degree_ge_requirements.invoke({}))
         self.assertEqual(ge_json["remainingGEs"], ["IM"])
@@ -1150,3 +1153,206 @@ class AgentApiTests(TestCase):
             self.assertEqual(res_rem_perm["updates"]["excludedCourses"], [])
         finally:
             set_tool_context({}, {}, [])
+
+    def test_sync_requested_locked_courses_is_additive_and_respects_exclusions(self):
+        from agent.agent import _sync_requested_locked_courses
+        from agent.tools import set_tool_context
+
+        prefs: dict[str, object] = {
+            "targetTerm": "Winter 2027",
+            "targetCredits": 15,
+            "lockedCourses": ["CSE 101"],
+            "sessionExcludedCourses": ["CSE 30"],
+            "excludedCourses": [],
+        }
+        set_tool_context(
+            {"name": "Caden", "major": "Computer Science B.S.", "standing": "Junior"},
+            prefs,
+            [],
+        )
+        try:
+            # Simulates live turn where LLM called solve_schedule_tool(required_courses=["CSE 107"])
+            # for "I want to take CSE 107 too" without calling update_preferences first.
+            tool_calls = [
+                {
+                    "tool": "solve_schedule_tool",
+                    "args": {"required_courses": ["CSE 107"]},
+                    "output": json.dumps(
+                        {
+                            "status": "OPTIMAL",
+                            "proposedCourses": [{"id": "cse-107-01", "code": "CSE 107"}],
+                            "totalCredits": 10,
+                            "reason": None,
+                        }
+                    ),
+                }
+            ]
+            _sync_requested_locked_courses(
+                prompt="I want to take CSE 107 too",
+                preferences=prefs,
+                tool_calls_executed=tool_calls,
+            )
+            self.assertEqual(prefs["lockedCourses"], ["CSE 101", "CSE 107"])
+            self.assertTrue(any(tc.get("tool") == "update_preferences" for tc in tool_calls))
+
+            # A replacement/exclusion turn mentioning CSE 30 must NOT re-lock CSE 30
+            rep_calls = [
+                {
+                    "tool": "update_preferences",
+                    "args": {"add_session_excluded_courses": ["CSE 30"]},
+                    "output": json.dumps(
+                        {
+                            "status": "PREFERENCES_UPDATED",
+                            "action": "UPDATE_PREFERENCES",
+                            "updates": {"sessionExcludedCourses": ["CSE 30"]},
+                        }
+                    ),
+                },
+                {
+                    "tool": "solve_schedule_tool",
+                    "args": {},
+                    "output": json.dumps(
+                        {
+                            "status": "OPTIMAL",
+                            "proposedCourses": [{"id": "cse-101-01", "code": "CSE 101"}],
+                            "totalCredits": 5,
+                            "reason": None,
+                        }
+                    ),
+                },
+            ]
+            _sync_requested_locked_courses(
+                prompt="Replace CSE 30 with another course",
+                preferences=prefs,
+                tool_calls_executed=rep_calls,
+            )
+            self.assertEqual(prefs["lockedCourses"], ["CSE 101", "CSE 107"])
+        finally:
+            set_tool_context({}, {}, [])
+
+    def test_database_only_course_guardrails_and_search(self):
+        from unittest.mock import MagicMock, patch
+
+        from agent.agent import _find_unoffered_suggested_courses, run_agent
+        from agent.tools import search_course_catalog
+
+        # search_course_catalog returns [] (not data/courses.json) even for non-Winter term when DB is populated
+        with (
+            patch("agent.catalog_dao.search_courses_in_catalog") as mock_search,
+            patch("agent.tools.find_courses") as mock_find,
+        ):
+            mock_search.side_effect = [
+                [{"code": "CSE 30"}],  # limit=1 check confirming DB populated
+                [],  # filtered query returns empty
+            ]
+            out = json.loads(
+                search_course_catalog.invoke({"query": "UNOFFERED 999", "term": "Spring 2027"})
+            )
+            self.assertEqual(out, [])
+            mock_find.assert_not_called()
+
+        # User explicitly asking about CSE 999 allows explaining CSE 999 is unoffered
+        offered = {"CSE 30", "CSE 101"}
+        self.assertEqual(
+            _find_unoffered_suggested_courses(
+                content_text="CSE 999 is not offered in the active catalog.",
+                prompt="Why can't I take CSE 999?",
+                preferences={},
+                schedule=[],
+                tool_calls_executed=[],
+                offered_codes=offered,
+            ),
+            [],
+        )
+        # LLM recommending unoffered CSE 999 unprompted is flagged
+        self.assertEqual(
+            _find_unoffered_suggested_courses(
+                content_text="I recommend taking CSE 999 this quarter.",
+                prompt="Suggest a CS course",
+                preferences={},
+                schedule=[],
+                tool_calls_executed=[],
+                offered_codes=offered,
+            ),
+            ["CSE 999"],
+        )
+
+        # Live agent loop retries once when LLM suggests an unoffered course
+        draft_bad = MagicMock()
+        draft_bad.tool_calls = []
+        draft_bad.content = "You should take ART 99Z this quarter."
+
+        draft_fixed = MagicMock()
+        draft_fixed.tool_calls = []
+        draft_fixed.content = "You can take `CSE 30` from our catalog."
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key", "USE_MOCK_AGENT": "false"}),
+            patch("langchain_google_genai.ChatGoogleGenerativeAI") as mock_llm_cls,
+            patch("agent.agent.get_offered_course_codes", return_value=offered),
+        ):
+            mock_llm = MagicMock()
+            mock_bound = MagicMock()
+            mock_bound.invoke.side_effect = [draft_bad, draft_fixed]
+            mock_llm.bind_tools.return_value = mock_bound
+            mock_llm_cls.return_value = mock_llm
+
+            res = run_agent(
+                prompt="Suggest an available course",
+                student={"name": "Caden", "major": "Computer Science B.S.", "standing": "Junior"},
+                preferences={"targetCredits": 15, "desiredGeCount": 0},
+                schedule=[],
+                history=[],
+                use_mock_override=False,
+            )
+        self.assertEqual(mock_bound.invoke.call_count, 2)
+        self.assertIn("CSE 30", res["response"])
+        self.assertNotIn("ART 99Z", res["response"])
+
+    def test_course_code_extractor_ignores_timestamps_and_prepositions(self):
+        from agent.agent import (
+            _extract_explicit_course_codes,
+            _find_unoffered_suggested_courses,
+            _is_unconstrained_schedule_request,
+        )
+
+        # Regression: course time prose like 'from 17:20 to 19:20' / 'TO 20' must not yield TO 20 / FROM 17 / TO 19
+        prose = "FILM 80C runs from 17:20 to 19:20, ending by TO 20 and starting FROM 17:20."
+        self.assertEqual(
+            _extract_explicit_course_codes(prose, case_sensitive_prose=True),
+            ["FILM 80C"],
+        )
+        self.assertEqual(
+            _find_unoffered_suggested_courses(
+                content_text=prose,
+                prompt="Swap AM 30 for FILM 80C",
+                preferences={},
+                schedule=[],
+                tool_calls_executed=[],
+                offered_codes={"FILM 80C", "AM 30"},
+            ),
+            [],
+        )
+
+        # Lowercase user prompt extracts real UCSC codes while skipping timestamps/prepositions
+        prompt = "swap AM 30 for film 80c from 10:00 to 19:00"
+        self.assertEqual(
+            _extract_explicit_course_codes(prompt, known_subjects_only=True),
+            ["AM 30", "FILM 80C"],
+        )
+        self.assertTrue(
+            _is_unconstrained_schedule_request("Generate a schedule from 10:00 to 17:00")
+        )
+
+        # Uppercase non-DB hallucinated codes are still caught in prose
+        self.assertEqual(
+            _find_unoffered_suggested_courses(
+                content_text="Take CS 101 or ART 99Z instead.",
+                prompt="Suggest a course",
+                preferences={},
+                schedule=[],
+                tool_calls_executed=[],
+                offered_codes={"CSE 30", "FILM 80C"},
+            ),
+            ["CS 101", "ART 99Z"],
+        )

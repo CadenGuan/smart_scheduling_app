@@ -92,7 +92,6 @@ describe('Preferences Specification & API Contract Tests [TESTING_GOLDEN_RULES]'
         name: 'User A Senior',
         standing: 'Senior',
         major: 'Robotics Engineering B.S.',
-        minor: 'Applied Math',
         preferences: {
           targetTerm: 'Winter 2027',
           targetCredits: 15,
@@ -112,7 +111,7 @@ describe('Preferences Specification & API Contract Tests [TESTING_GOLDEN_RULES]'
       expect(res.body.data.name).toBe('User A Senior');
       expect(res.body.data.standing).toBe('Senior');
       expect(res.body.data.major).toBe('Robotics Engineering B.S.');
-      expect(res.body.data.minor).toBe('Applied Math');
+      expect(res.body.data.minor).toBeUndefined();
       expect(res.body.data.preferences.targetCredits).toBe(15);
       expect(res.body.data.preferences.preferredFreeDays).toEqual(['Monday', 'Wednesday']);
 
@@ -857,6 +856,58 @@ describe('Preferences Specification & API Contract Tests [TESTING_GOLDEN_RULES]'
         const isLower = c.level === 'LOWER' || c.type === 'GE' || Boolean(c.ge) || num < 100;
         expect(isLower).toBe(true);
       });
+    });
+
+    it('Macro hard pivot (completed courses): updating majorRequirementsTaken triggers pivot, prunes completed locks, and ignores order-only changes', async () => {
+      // Seed lockedCourses containing CSE 30 and CSE 101
+      const initRes = await request(app)
+        .put(`/api/users/${testUserId}`)
+        .set('Authorization', `Bearer ${testUserToken}`)
+        .send({
+          majorRequirementsTaken: ['CSE 12', 'CSE 16'],
+          preferences: {
+            targetTerm: 'Winter 2027',
+            targetCredits: 15,
+            lockedCourses: ['CSE 30', 'CSE 101'],
+          },
+        });
+      expect(initRes.status).toBe(200);
+
+      // Reordered identical array must NOT trigger a macro pivot
+      const reorderRes = await request(app)
+        .put(`/api/users/${testUserId}`)
+        .set('Authorization', `Bearer ${testUserToken}`)
+        .send({
+          majorRequirementsTaken: ['cse 16', 'CSE 12'],
+          preferences: {
+            targetTerm: 'Winter 2027',
+            targetCredits: 15,
+            lockedCourses: ['CSE 30', 'CSE 101'],
+          },
+        });
+      expect(reorderRes.status).toBe(200);
+      expect(reorderRes.body.meta.schedulePivot.isMacroPivot).toBe(false);
+
+      // Adding CSE 30 triggers macro pivot AND prunes CSE 30 out of lockedCourses
+      const updateRes = await request(app)
+        .put(`/api/users/${testUserId}`)
+        .set('Authorization', `Bearer ${testUserToken}`)
+        .send({
+          majorRequirementsTaken: ['CSE 12', 'CSE 16', 'CSE 30'],
+          preferences: {
+            targetTerm: 'Winter 2027',
+            targetCredits: 15,
+            lockedCourses: ['CSE 30', 'CSE 101'],
+          },
+        });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.meta.schedulePivot.isMacroPivot).toBe(true);
+      expect(
+        updateRes.body.meta.schedulePivot.changes.some(
+          (c: any) => c.field === 'majorRequirementsTaken'
+        )
+      ).toBe(true);
+      expect(updateRes.body.data.preferences.lockedCourses).toEqual(['CSE 101']);
     });
   });
 });

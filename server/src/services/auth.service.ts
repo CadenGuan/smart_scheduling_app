@@ -13,7 +13,6 @@ export interface AuthResult {
     name: string;
     standing: string;
     major: string;
-    minor?: string | null;
     intendedMajor?: string | null;
   };
   token: string;
@@ -126,7 +125,6 @@ export class AuthService {
         name: user.name,
         standing: user.standing,
         major: user.major,
-        minor: user.minor,
         intendedMajor: user.intended_major,
       },
       token,

@@ -9,6 +9,7 @@ from agent.catalog_dao import (
     get_course_details,
     get_course_sections,
     get_course_time,
+    get_offered_course_codes,
     init_db,
     insert_course,
     sanitize_value,
@@ -178,6 +179,33 @@ class TestCatalogDAO(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             execute_safe_query("THIS IS INVALID SQL SYNTAX", db_path=self.db_path)
+
+    def test_get_offered_course_codes_only_returns_lecture_codes(self):
+        bulk_insert_courses(
+            [
+                {
+                    "course_code": "  cse  101 ",
+                    "section": "01",
+                    "title": "Algorithms",
+                    "section_type": "LECTURE",
+                },
+                {
+                    "course_code": "CSE 101",
+                    "section": "01A",
+                    "title": "Algorithms Disc",
+                    "section_type": "DISCUSSION",
+                },
+                {
+                    "course_code": "AM 999",
+                    "section": "01A",
+                    "title": "Discussion Only",
+                    "section_type": "DISCUSSION",
+                },
+            ],
+            db_path=self.db_path,
+        )
+        codes = get_offered_course_codes(db_path=self.db_path)
+        self.assertEqual(codes, {"CSE 101"})
 
 
 if __name__ == "__main__":

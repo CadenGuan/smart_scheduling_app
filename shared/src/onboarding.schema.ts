@@ -84,7 +84,6 @@ export const OnboardingQuestionnaireSchema = z.object({
   email: z.string().email('Valid email is required'),
   standing: StandingEnum,
   major: z.string().min(1, 'Major is required'),
-  minor: z.string().nullable().optional(),
   intendedMajor: z.string().nullable().optional(),
 
   // Step 2: Academic History

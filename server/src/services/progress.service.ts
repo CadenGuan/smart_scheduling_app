@@ -59,7 +59,6 @@ export class ProgressService {
       userQueries.updateUserProfile(userId, {
         standing: answers.standing,
         major: answers.major,
-        minor: answers.minor,
         intended_major: answers.intendedMajor,
         ge_status: hasGeUpdate
           ? JSON.stringify({

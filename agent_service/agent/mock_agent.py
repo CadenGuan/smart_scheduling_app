@@ -565,7 +565,7 @@ def run_mock_agent(
         else:
             response = (
                 f"Great news, {name}! 🎉 Your records show you have already completed or transferred all primary General Education requirements. "
-                f"You can focus your elective space entirely on upper-division `{major}` electives or exploratory minor coursework."
+                f"You can focus your elective space entirely on upper-division `{major}` electives or exploratory elective coursework."
             )
 
     # Scenario 10: Course recommendations & Catalog Inquiries

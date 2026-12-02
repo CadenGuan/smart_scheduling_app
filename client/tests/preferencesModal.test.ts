@@ -12,7 +12,6 @@ const mockUser: UserProfile & { preferences: UserPreferences } = {
   name: 'Sammy Slug',
   standing: 'Junior',
   major: 'Computer Science B.S.',
-  minor: 'TIM',
   preferences: {
     targetTerm: 'Winter 2027',
     targetCredits: 15,
@@ -44,7 +43,6 @@ describe('PreferencesModal Component Test Suite', () => {
 
       expect(modal.state.standing).toBe('Junior');
       expect(modal.state.major).toBe('Computer Science B.S.');
-      expect(modal.state.minor).toBe('TIM');
       expect(modal.state.targetTerm).toBe('Winter 2027');
       expect(modal.state.targetCredits).toBe(15);
       expect(modal.state.earliestStartTime).toBe('09:00');
@@ -65,7 +63,6 @@ describe('PreferencesModal Component Test Suite', () => {
 
       expect(modal.state.standing).toBe('Junior');
       expect(modal.state.major).toBe('Computer Science B.S.');
-      expect(modal.state.minor).toBe('');
       expect(modal.state.targetTerm).toBe('Winter 2027');
       expect(modal.state.targetCredits).toBe(15);
       expect(modal.state.earliestStartTime).toBe('09:00');
@@ -86,7 +83,6 @@ describe('PreferencesModal Component Test Suite', () => {
         ...mockUser,
         standing: 'Senior',
         major: 'Cognitive Science B.S.',
-        minor: 'Philosophy',
         preferences: {
           targetTerm: 'Spring 2027',
           targetCredits: 19,
@@ -116,7 +112,6 @@ describe('PreferencesModal Component Test Suite', () => {
 
       expect(modal.state.standing).toBe('Senior');
       expect(modal.state.major).toBe('Cognitive Science B.S.');
-      expect(modal.state.minor).toBe('Philosophy');
       expect(modal.state.targetTerm).toBe('Spring 2027');
       expect(modal.state.targetCredits).toBe(19);
       expect(modal.state.earliestStartTime).toBe('10:00');
@@ -195,7 +190,6 @@ describe('PreferencesModal Component Test Suite', () => {
         ...modal.state,
         standing: 'Senior',
         major: 'Computer Science B.S.',
-        minor: 'Robotics',
         targetTerm: 'Spring 2027',
         targetCredits: 18,
         earliestStartTime: '08:00',
@@ -210,7 +204,6 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(onSave).toHaveBeenCalledWith({
         standing: 'Senior',
         major: 'Computer Science B.S.',
-        minor: 'Robotics',
         majorRequirementsTaken: [],
         preferences: {
           targetTerm: 'Spring 2027',
@@ -227,29 +220,6 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(modal.state.validationError).toBeNull();
       expect(modal.state.isSaving).toBe(false);
       expect(onClose).toHaveBeenCalled();
-    });
-
-    it('converts empty string minor to null when saving', async () => {
-      const onSave = vi.fn().mockResolvedValue(undefined);
-      const modal = new PreferencesModal({
-        isOpen: true,
-        user: mockUser,
-        onClose: vi.fn(),
-        onSave,
-      });
-
-      modal.state = {
-        ...modal.state,
-        minor: '',
-      };
-
-      await modal.handleSave({ preventDefault: vi.fn() } as any);
-
-      expect(onSave).toHaveBeenCalledWith(
-        expect.objectContaining({
-          minor: null,
-        })
-      );
     });
 
     it('sanitizes empty time strings to undefined before saving', async () => {
@@ -367,7 +337,7 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(html).toContain('Section 1: Academic Profile');
       expect(html).toContain('Class Standing');
       expect(html).toContain('Declared Major');
-      expect(html).toContain('Minor (Optional)');
+      expect(html).not.toContain('Minor (Optional)');
 
       // Section 2: Quarter Capacity
       expect(html).toContain('Section 2: Quarter Capacity');
@@ -547,7 +517,7 @@ describe('PreferencesModal Component Test Suite', () => {
       expect(page.state.stepValidationError).toContain('Completed courses are required');
     });
 
-    it('renders removable chips for Pinned Courses (lockedCourses) and Never Take Courses (excludedCourses) while silently preserving sessionExcludedCourses on Save', async () => {
+    it('renders removable chips for Pinned Courses (lockedCourses) while omitting Never Take UI and silently preserving exclusions on Save', async () => {
       const onSave = vi.fn().mockResolvedValue(undefined);
       const modal = new PreferencesModal({
         isOpen: true,
@@ -566,22 +536,21 @@ describe('PreferencesModal Component Test Suite', () => {
 
       const html = cleanHtml(renderToString(modal.render()));
       expect(html).toContain('Pinned Courses');
-      expect(html).toContain('Never Take Courses');
       expect(html).toContain('Remove pinned course CSE 30');
       expect(html).toContain('Remove pinned course CSE 100');
-      expect(html).toContain('Remove excluded course AM 10');
+      expect(html).not.toContain('Never Take Courses');
+      expect(html).not.toContain('AM 10');
       expect(html).not.toContain('EART 10');
 
       modal.handleRemoveLockedCourse('CSE 30');
       modal.handleRemoveLockedCourse('CSE 100');
-      modal.handleRemoveExcludedCourse('AM 10');
 
       await modal.handleSave({ preventDefault: vi.fn() } as any);
       expect(onSave).toHaveBeenCalledWith(
         expect.objectContaining({
           preferences: expect.objectContaining({
             lockedCourses: [],
-            excludedCourses: [],
+            excludedCourses: ['AM 10'],
             sessionExcludedCourses: ['EART 10'],
           }),
         })

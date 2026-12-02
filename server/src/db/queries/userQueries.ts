@@ -7,7 +7,6 @@ export interface UserRow {
   name: string;
   standing: string;
   major: string;
-  minor: string | null;
   intended_major: string | null;
   ge_status: string | null;
   major_requirements_taken: string | null;
@@ -25,13 +24,12 @@ export const userQueries = {
     name: string;
     standing: string;
     major: string;
-    minor?: string | null;
     intended_major?: string | null;
     preferences?: string | null;
   }): void => {
     const stmt = db.prepare(`
-      INSERT INTO users (user_id, email, password_hash, name, standing, major, minor, intended_major, preferences)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO users (user_id, email, password_hash, name, standing, major, intended_major, preferences)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       user.user_id,
@@ -40,7 +38,6 @@ export const userQueries = {
       user.name,
       user.standing,
       user.major,
-      user.minor || null,
       user.intended_major || null,
       user.preferences || '{}'
     );
@@ -62,7 +59,6 @@ export const userQueries = {
       name?: string;
       standing?: string;
       major?: string;
-      minor?: string | null;
       intended_major?: string | null;
       ge_status?: string;
       major_requirements_taken?: string;
@@ -85,10 +81,6 @@ export const userQueries = {
     if (updates.major !== undefined) {
       fields.push('major = ?');
       values.push(updates.major);
-    }
-    if (updates.minor !== undefined) {
-      fields.push('minor = ?');
-      values.push(updates.minor);
     }
     if (updates.intended_major !== undefined) {
       fields.push('intended_major = ?');

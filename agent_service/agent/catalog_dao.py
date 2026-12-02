@@ -288,6 +288,28 @@ def _ge_matches(raw_ge: Any, target_ge: str) -> bool:
     return token == target_ge or token.startswith(f"{target_ge}-")
 
 
+def get_offered_course_codes(db_path: Optional[str] = None) -> set[str]:
+    """Returns normalized uppercase single-spaced LECTURE course codes present in academic_catalog.db."""
+    target_db = db_path or DEFAULT_DB_PATH
+    if not os.path.exists(target_db):
+        return set()
+    conn = get_db_connection(target_db)
+    try:
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='courses'"
+        ).fetchone()
+        if not table_exists:
+            return set()
+        rows = conn.execute(
+            "SELECT DISTINCT UPPER(TRIM(course_code)) FROM courses WHERE section_type = 'LECTURE'"
+        ).fetchall()
+        return {re.sub(r"\s+", " ", str(r[0]).strip().upper()) for r in rows if r and r[0]}
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
 def search_courses_in_catalog(
     query: str = "",
     department: str = "",

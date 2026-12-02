@@ -20,7 +20,6 @@ export interface AssembledContext {
     email: string;
     standing: string;
     major: string;
-    minor?: string | null;
   };
   preferences: {
     targetTerm?: string;
@@ -205,7 +204,6 @@ export class ContextService {
         email: user?.email || '',
         standing: user?.standing || 'Junior',
         major: user?.major || 'Computer Science B.S.',
-        minor: user?.minor || null,
       },
       preferences: {
         targetTerm: userPreferences.targetTerm || draftAnswers.targetTerm || 'Winter 2027',

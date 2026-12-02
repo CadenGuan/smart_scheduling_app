@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CalendarEventSchema, CalendarPreviewResponseSchema } from './calendar.schema.js';
+import { UserPreferencesSchema } from './user.schema.js';
 
 export const AgentSenderEnum = z.enum(['USER', 'AGENT', 'SYSTEM']);
 export type AgentSender = z.infer<typeof AgentSenderEnum>;
@@ -25,7 +26,7 @@ export const AgentMessageSchema = z.object({
 export type AgentMessage = z.infer<typeof AgentMessageSchema>;
 
 export const SchedulePivotChangeSchema = z.object({
-  field: z.enum(['major', 'standing', 'targetTerm', 'targetCredits']),
+  field: z.enum(['major', 'standing', 'targetTerm', 'targetCredits', 'majorRequirementsTaken']),
   from: z.string().nullable().optional(),
   to: z.string().nullable().optional(),
 });
@@ -49,6 +50,7 @@ export const AgentChatResponseSchema = z.object({
     proposedCourses: z.array(CalendarEventSchema).optional(),
     preview: CalendarPreviewResponseSchema.shape.data.optional(),
     schedulePivot: SchedulePivotSchema.optional(),
+    updatedPreferences: UserPreferencesSchema.optional(),
     requiresAgentRegeneration: z.boolean().optional(),
   }),
 });
@@ -67,6 +69,7 @@ export const ClearChatResponseSchema = z.object({
   data: z
     .object({
       message: z.string(),
+      updatedPreferences: UserPreferencesSchema.optional(),
     })
     .optional(),
   message: z.string(),

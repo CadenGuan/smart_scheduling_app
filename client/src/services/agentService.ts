@@ -12,7 +12,8 @@ export class AgentService {
     return res.data.messages;
   }
 
-  static async clearMessages(): Promise<void> {
-    await apiClient.delete<ClearChatResponse>('/api/agent/messages');
+  static async clearMessages(): Promise<ClearChatResponse['data']> {
+    const res = await apiClient.delete<ClearChatResponse>('/api/agent/messages');
+    return res.data;
   }
 }

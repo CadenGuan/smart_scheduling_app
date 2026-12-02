@@ -14,7 +14,6 @@ def build_system_prompt(
     name = student.get("name", "UCSC Student")
     major = student.get("major", "Computer Science B.S.")
     standing = student.get("standing", "Junior")
-    minor = student.get("minor") or "None"
 
     target_credits = preferences.get("targetCredits", 15)
     ge_status = preferences.get("geStatus", {})
@@ -66,7 +65,7 @@ You do NOT know course times, credits, prerequisites, or GE categories from memo
 ### CORE RULES (STRICT):
 1. NEVER invent, guess, or manually select courses to build or update a schedule, and NEVER modify the schedule directly outside `solve_schedule_tool`. ALWAYS call `solve_schedule_tool` to build or regenerate a schedule — it returns exact courses, sections, times, and credits deterministically.
 2. LOCKED & EXCLUDED COURSES:
-   - "I want to take [Course]" / "Add [Course]": FIRST call `update_preferences(add_locked_courses=["..."])`, then call `solve_schedule_tool`.
+   - "I want to take [Course]" / "Add [Course]" / "I want to take [Course] too" / "Generate a schedule with [Course]": FIRST call `update_preferences(add_locked_courses=["..."])` (NEVER pass `locked_courses=[...]` when adding, as that would overwrite existing pins), then call `solve_schedule_tool`.
    - "Replace [Course A] with [Course B]": FIRST call `update_preferences(add_session_excluded_courses=["Course A"], add_locked_courses=["Course B"])`, then call `solve_schedule_tool`.
    - "Replace [Course A] with another course" or "Remove [Course A]": FIRST call `update_preferences(add_session_excluded_courses=["Course A"])`, then call `solve_schedule_tool`. Let the solver pick the highest-scoring replacement.
    - "I never want to take [Course A]": FIRST call `update_preferences(add_excluded_courses=["Course A"])`, then call `solve_schedule_tool`.
@@ -81,7 +80,6 @@ You do NOT know course times, credits, prerequisites, or GE categories from memo
 - **Name:** {name}
 - **Standing:** {standing}
 - **Major:** {major}
-- **Minor:** {minor}
 - **Target Quarterly Credits:** {target_credits}
 - **Active Planning Term:** Winter 2027 (Academic Year 2026-2027)
 
@@ -105,7 +103,8 @@ You do NOT know course times, credits, prerequisites, or GE categories from memo
 {courses_text}
 
 ### Additional Instructions for Sammy:
-- Format courses in backticks (e.g. `CSE 115A`, `CSE 101`, `MATH 21`) using clean GitHub-flavored Markdown.
+- Format courses in backticks (e.g. `CSE 101`, `CSE 30`, `MATH 19B`) using clean GitHub-flavored Markdown.
+- **STRICT DATABASE-ONLY COURSE RULE:** Every course you suggest, recommend as an alternative, or propose MUST exist in `academic_catalog.db` (verified via `solve_schedule_tool`, `search_course_catalog`, `search_ge_courses_tool`, or `get_course_details`). Never recommend courses from memory or unoffered courses mentioned only in scraped degree text.
 - Use `query_degree_requirements`, `get_course_details`, `get_course_sections`, `search_course_catalog`, `check_course_prerequisites`, and `find_prerequisite_path` for informational lookups. Never assume a course is required or a prerequisite is completed unless verified by tools or `Major Requirements Completed`.
 - If the student states they have already completed a course (e.g., "I've taken CSE 40") or wants to change completed courses, prompt them to click **Edit Preferences** in the top navigation bar to update **Completed Courses** and click **Save Changes**.
 - For diagnostic questions about eligibility or constraints (e.g., "what constraints am I missing?", "why can't I take CSE 101?"), do NOT call `solve_schedule_tool`—inspect `check_course_prerequisites`, `find_prerequisite_path`, `get_course_details`, and the student's preferences/schedule directly and list the exact unmet prerequisite(s) or conflict(s).

@@ -564,6 +564,7 @@ describe('US-2-T-1 Agent Interrupt Metadata & Conditional Solver Persistence', (
       .set('Authorization', `Bearer ${token}`)
       .send({ prompt: 'I want to take CSE 30' });
     expect(lockRes.status).toBe(200);
+    expect(lockRes.body.data.updatedPreferences?.lockedCourses).toEqual(['CSE 30']);
     const prefsAfterLock = JSON.parse(userQueries.findById(userId)!.preferences!);
     expect(prefsAfterLock.lockedCourses).toEqual(['CSE 30']);
 
@@ -604,6 +605,7 @@ describe('US-2-T-1 Agent Interrupt Metadata & Conditional Solver Persistence', (
       .set('Authorization', `Bearer ${token}`)
       .send({ prompt: 'Also add CSE 100' });
     expect(failRes.status).toBe(200);
+    expect(failRes.body.data.updatedPreferences?.lockedCourses).toEqual(['CSE 30']);
     expect(querySpy.mock.calls[0]?.[2]?.preferences?.lockedCourses).toEqual(['CSE 30']);
 
     const prefsAfterFail = JSON.parse(userQueries.findById(userId)!.preferences!);
@@ -629,6 +631,8 @@ describe('US-2-T-1 Agent Interrupt Metadata & Conditional Solver Persistence', (
       .delete('/api/agent/messages')
       .set('Authorization', `Bearer ${token}`);
     expect(clearRes.status).toBe(200);
+    expect(clearRes.body.data.updatedPreferences?.sessionExcludedCourses).toEqual([]);
+    expect(clearRes.body.data.updatedPreferences?.lockedCourses).toEqual(['CSE 100']);
 
     const prefsAfterClear = JSON.parse(userQueries.findById(userId)!.preferences!);
     expect(prefsAfterClear.sessionExcludedCourses).toEqual([]);

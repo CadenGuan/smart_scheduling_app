@@ -37,7 +37,6 @@ const mockUser: UserProfile = {
   name: 'Sammy Slug',
   standing: 'Junior',
   major: 'Computer Science B.S.',
-  minor: null,
 };
 
 const mockEvents: CalendarEvent[] = [
@@ -316,6 +315,27 @@ describe('Dashboard Integration Test Suite (Ticket 05)', () => {
         expect(workspace.requestScheduleRebuild).not.toHaveBeenCalled();
       });
 
+      it('asks the agent to rebuild when completed courses (majorRequirementsTaken) change', async () => {
+        const { dashboard, workspace } = makeDashboardWithWorkspace();
+        const completedPivot = pivot({
+          changes: [
+            { field: 'majorRequirementsTaken' as const, from: 'CSE 12', to: 'CSE 12, CSE 30' },
+          ],
+          requiresAgentRegeneration: true,
+        });
+        vi.spyOn(UserService, 'updateProfileWithSync').mockResolvedValue({
+          profile: { ...mockUser, majorRequirementsTaken: ['CSE 12', 'CSE 30'] },
+          schedulePivot: completedPivot,
+        });
+        vi.spyOn(apiClient, 'get').mockResolvedValue(preview);
+
+        await dashboard.handleSavePreferences({
+          majorRequirementsTaken: ['CSE 12', 'CSE 30'],
+        });
+
+        expect(workspace.requestScheduleRebuild).toHaveBeenCalledWith(completedPivot);
+      });
+
       it('leaves the agent alone for soft adjustments', async () => {
         // Arrange
         const { dashboard, workspace } = makeDashboardWithWorkspace();
@@ -331,6 +351,22 @@ describe('Dashboard Integration Test Suite (Ticket 05)', () => {
         // Assert
         expect(workspace.reloadMessages).not.toHaveBeenCalled();
         expect(workspace.requestScheduleRebuild).not.toHaveBeenCalled();
+      });
+
+      it('immediately syncs state.user and authStore when chat returns updatedPreferences so PreferencesModal shows new pinned courses', () => {
+        const { dashboard } = makeDashboardWithWorkspace();
+        useAuthStore.getState().setAuth('tok-sync', mockUser);
+
+        (dashboard as any).handlePreferencesUpdated({
+          ...mockUser.preferences,
+          lockedCourses: ['CSE 101', 'CSE 107'],
+        });
+
+        expect(dashboard.state.user?.preferences?.lockedCourses).toEqual(['CSE 101', 'CSE 107']);
+        expect(useAuthStore.getState().user?.preferences?.lockedCourses).toEqual([
+          'CSE 101',
+          'CSE 107',
+        ]);
       });
     });
   });

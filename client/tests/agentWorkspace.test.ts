@@ -14,7 +14,6 @@ const mockUser: UserProfile = {
   name: 'Sammy Slug',
   standing: 'Junior',
   major: 'Computer Science B.S.',
-  minor: null,
 };
 
 const mockMessages: AgentMessage[] = [
@@ -215,6 +214,13 @@ describe('AgentWorkspace Component Suite', () => {
       expect(buildRebuildPrompt(termPivot)).toBe(
         'I just changed my term to Spring 2027. Please build me a new schedule that fits my updated preferences.'
       );
+      expect(
+        buildRebuildPrompt({
+          changes: [
+            { field: 'majorRequirementsTaken', from: 'CSE 12', to: 'CSE 12, CSE 30' },
+          ],
+        })
+      ).toContain('completed courses to CSE 12, CSE 30');
       expect(buildRebuildPrompt(undefined)).toContain('current preferences');
     });
 
@@ -297,6 +303,36 @@ describe('AgentWorkspace Component Suite', () => {
       expect(html).toContain('data-testid="system-notice"');
       expect(html).toContain('target term Winter 2027 → Spring 2027');
       expect(html).not.toContain('border-l-[#F9CA24]');
+    });
+
+    it('invokes onPreferencesUpdated on chat and clearMessages when updatedPreferences is returned', async () => {
+      const updatedPrefs = {
+        targetTerm: 'Winter 2027' as const,
+        targetCredits: 15,
+        preferredFreeDays: [],
+        desiredGeCount: 1,
+        lockedCourses: ['CSE 101', 'CSE 107'],
+      };
+      vi.spyOn(AgentService, 'getMessages').mockResolvedValue([]);
+      vi.spyOn(AgentService, 'sendMessage').mockResolvedValue(
+        chatReply('I want to take CSE 107 too', { updatedPreferences: updatedPrefs }) as any
+      );
+      vi.spyOn(AgentService, 'clearMessages').mockResolvedValue({
+        message: 'Cleared',
+        updatedPreferences: { ...updatedPrefs, sessionExcludedCourses: [] },
+      } as any);
+      const onPreferencesUpdated = vi.fn();
+
+      const workspace = new AgentWorkspace({ user: mockUser, onPreferencesUpdated });
+      await workspace.componentDidMount();
+      (workspace as any).handleInputChange({ target: { value: 'I want to take CSE 107 too' } });
+      await (workspace as any).handleSendMessage();
+
+      expect(onPreferencesUpdated).toHaveBeenCalledWith(updatedPrefs);
+
+      workspace.state = { ...workspace.state, isClearConfirming: true };
+      await (workspace as any).handleClearChat();
+      expect(onPreferencesUpdated).toHaveBeenCalledTimes(2);
     });
   });
 });

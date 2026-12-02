@@ -43,7 +43,6 @@ interface PreferencesModalProps {
 interface PreferencesModalState {
   standing: Standing;
   major: string;
-  minor: string;
   majorRequirementsTaken: string[];
   targetTerm: TargetTerm;
   targetCredits: number;
@@ -54,7 +53,6 @@ interface PreferencesModalState {
   desiredGeCount: number;
   preferredTimeGapMinutes: number | null;
   lockedCourses: string[];
-  excludedCourses: string[];
   validationError: string | null;
   isSaving: boolean;
   isExportingSettings: boolean;
@@ -69,7 +67,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
     this.state = {
       standing: (props.user?.standing as Standing) || 'Junior',
       major: props.user?.major || 'Computer Science B.S.',
-      minor: props.user?.minor || '',
       majorRequirementsTaken: props.user?.majorRequirementsTaken || [],
       targetTerm: (pref.targetTerm as TargetTerm) || 'Winter 2027',
       targetCredits: pref.targetCredits ?? 15,
@@ -80,7 +77,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
       preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
       lockedCourses: Array.isArray(pref.lockedCourses) ? [...pref.lockedCourses] : [],
-      excludedCourses: Array.isArray(pref.excludedCourses) ? [...pref.excludedCourses] : [],
       validationError: null,
       isSaving: false,
       isExportingSettings: false,
@@ -95,7 +91,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       this.safeSetState({
         standing: (this.props.user.standing as Standing) || 'Junior',
         major: this.props.user.major || 'Computer Science B.S.',
-        minor: this.props.user.minor || '',
         majorRequirementsTaken: this.props.user.majorRequirementsTaken || [],
         targetTerm: (pref.targetTerm as TargetTerm) || 'Winter 2027',
         targetCredits: pref.targetCredits ?? 15,
@@ -106,7 +101,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
         desiredGeCount: allGesCompleted ? 0 : (pref.desiredGeCount ?? 1),
         preferredTimeGapMinutes: pref.preferredTimeGapMinutes ?? null,
         lockedCourses: Array.isArray(pref.lockedCourses) ? [...pref.lockedCourses] : [],
-        excludedCourses: Array.isArray(pref.excludedCourses) ? [...pref.excludedCourses] : [],
         validationError: null,
       });
     }
@@ -115,12 +109,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
   handleRemoveLockedCourse = (course: string): void => {
     this.safeSetState({
       lockedCourses: this.state.lockedCourses.filter((c) => c !== course),
-    });
-  };
-
-  handleRemoveExcludedCourse = (course: string): void => {
-    this.safeSetState({
-      excludedCourses: this.state.excludedCourses.filter((c) => c !== course),
     });
   };
 
@@ -196,9 +184,8 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       this.state.lockedCourses.length > 0
         ? { lockedCourses: this.state.lockedCourses }
         : {}),
-      ...(Array.isArray(this.props.user?.preferences?.excludedCourses) ||
-      this.state.excludedCourses.length > 0
-        ? { excludedCourses: this.state.excludedCourses }
+      ...(Array.isArray(this.props.user?.preferences?.excludedCourses)
+        ? { excludedCourses: this.props.user?.preferences?.excludedCourses }
         : {}),
       ...(Array.isArray(this.props.user?.preferences?.sessionExcludedCourses)
         ? { sessionExcludedCourses: this.props.user?.preferences?.sessionExcludedCourses }
@@ -224,7 +211,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       await this.props.onSave({
         standing: this.state.standing,
         major: this.state.major,
-        minor: this.state.minor || null,
         majorRequirementsTaken: this.state.majorRequirementsTaken,
         preferences: parsed.data,
       });
@@ -243,7 +229,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
     const {
       standing,
       major,
-      minor,
       targetTerm,
       targetCredits,
       earliestStartTime,
@@ -253,7 +238,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
       desiredGeCount,
       preferredTimeGapMinutes,
       lockedCourses,
-      excludedCourses,
       validationError,
       isSaving,
       isExportingSettings,
@@ -333,19 +317,6 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-[#00B4DB] focus:outline-none"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Minor (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Technology & Information Management"
-                  value={minor}
-                  onChange={(e) => this.safeSetState({ minor: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-[#00B4DB] focus:outline-none"
-                />
               </div>
 
               <div>
@@ -565,67 +536,34 @@ export class PreferencesModal extends BaseComponent<PreferencesModalProps, Prefe
               </div>
             </div>
 
-            {/* Section 4: Course Locks & Permanent Exclusions */}
+            {/* Section 4: Pinned Courses */}
             <div className="space-y-4">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Course Constraints
+                Pinned Courses
               </h3>
-              <div className="space-y-3">
-                <div>
-                  <span className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Pinned Courses
-                  </span>
-                  {lockedCourses.length > 0 ? (
-                    <div className="flex flex-wrap gap-2">
-                      {lockedCourses.map((course) => (
-                        <span
-                          key={course}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#E0F7FA] text-[#007a96] border border-[#b2ebf2]"
+              <div>
+                {lockedCourses.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {lockedCourses.map((course) => (
+                      <span
+                        key={course}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#E0F7FA] text-[#007a96] border border-[#b2ebf2]"
+                      >
+                        {course}
+                        <button
+                          type="button"
+                          aria-label={`Remove pinned course ${course}`}
+                          onClick={() => this.handleRemoveLockedCourse(course)}
+                          className="hover:text-slate-900 font-bold leading-none"
                         >
-                          {course}
-                          <button
-                            type="button"
-                            aria-label={`Remove pinned course ${course}`}
-                            onClick={() => this.handleRemoveLockedCourse(course)}
-                            className="hover:text-slate-900 font-bold leading-none"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">None pinned</p>
-                  )}
-                </div>
-
-                <div>
-                  <span className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Never Take Courses
-                  </span>
-                  {excludedCourses.length > 0 ? (
-                    <div className="flex flex-wrap gap-2">
-                      {excludedCourses.map((course) => (
-                        <span
-                          key={course}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200"
-                        >
-                          {course}
-                          <button
-                            type="button"
-                            aria-label={`Remove excluded course ${course}`}
-                            onClick={() => this.handleRemoveExcludedCourse(course)}
-                            className="hover:text-rose-950 font-bold leading-none"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">None excluded</p>
-                  )}
-                </div>
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">None pinned</p>
+                )}
               </div>
             </div>
 

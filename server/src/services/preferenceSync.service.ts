@@ -10,6 +10,7 @@ const FIELD_LABELS: Record<MacroPivotChange['field'], string> = {
   standing: 'standing',
   targetTerm: 'target term',
   targetCredits: 'target credits',
+  majorRequirementsTaken: 'completed courses',
 };
 
 export function describePivotChanges(changes: MacroPivotChange[]): string {
@@ -47,14 +48,16 @@ export class PreferenceSyncService {
     newMajor: string | undefined,
     newStanding: string | undefined,
     newPrefs: any,
-    source: PreferenceChangeSource
+    source: PreferenceChangeSource,
+    newMajorRequirementsTaken?: string[]
   ): MacroPivotResult {
     const result = CalendarService.handleMacroHardPivot(
       userId,
       user,
       newMajor,
       newStanding,
-      newPrefs
+      newPrefs,
+      newMajorRequirementsTaken
     );
 
     if (result.isMacroPivot && result.changes.length > 0) {

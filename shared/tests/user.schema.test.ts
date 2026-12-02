@@ -196,7 +196,6 @@ describe('User Schema Architectural Contract Tests [TESTING_GOLDEN_RULES.md Laye
       name: 'Sammy Slug',
       standing: 'Junior',
       major: 'Computer Science B.S.',
-      minor: 'Technology and Information Management',
       intendedMajor: null,
       preferences: {
         targetTerm: 'Winter 2027',
@@ -216,7 +215,6 @@ describe('User Schema Architectural Contract Tests [TESTING_GOLDEN_RULES.md Laye
     it('validates partial updates with UpdateUserProfileSchema', () => {
       const partialUpdate = {
         name: 'Samantha Slug',
-        minor: null,
         preferences: {
           earliestStartTime: '',
           latestEndTime: '18:00',

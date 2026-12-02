@@ -208,7 +208,7 @@ export const SCORING_PENALTIES = {
 } as const;
 
 export interface MacroPivotChange {
-  field: 'major' | 'standing' | 'targetTerm' | 'targetCredits';
+  field: 'major' | 'standing' | 'targetTerm' | 'targetCredits' | 'majorRequirementsTaken';
   from?: string | null;
   to?: string | null;
 }
@@ -247,7 +247,8 @@ export class CalendarService {
     user: UserRow,
     newMajor: string | undefined,
     newStanding: string | undefined,
-    newPrefs: any
+    newPrefs: any,
+    newMajorRequirementsTaken?: string[]
   ): MacroPivotResult {
     let prevPrefs: any = {};
     if (user.preferences) {
@@ -271,11 +272,42 @@ export class CalendarService {
     const newCredits = newPrefs?.targetCredits;
     const creditsChanged = Boolean(newCredits !== undefined && newCredits !== oldCredits);
 
+    let prevTakenSorted: string[] = [];
+    if (user.major_requirements_taken) {
+      try {
+        const parsedTaken = JSON.parse(user.major_requirements_taken);
+        if (Array.isArray(parsedTaken)) {
+          prevTakenSorted = Array.from(
+            new Set(parsedTaken.map((c: any) => String(c).trim().toUpperCase()).filter(Boolean))
+          ).sort();
+        }
+      } catch {
+        prevTakenSorted = [];
+      }
+    }
+    const nextTakenSorted =
+      newMajorRequirementsTaken !== undefined
+        ? Array.from(
+            new Set(
+              newMajorRequirementsTaken.map((c) => String(c).trim().toUpperCase()).filter(Boolean)
+            )
+          ).sort()
+        : prevTakenSorted;
+    const completedChanged =
+      newMajorRequirementsTaken !== undefined &&
+      (prevTakenSorted.length !== nextTakenSorted.length ||
+        prevTakenSorted.some((val, idx) => val !== nextTakenSorted[idx]));
+
     const existingEvents = calendarQueries.getUserCalendarEvents(userId, oldTerm);
     const isInitialSetup = existingEvents.length === 0;
 
     const isMacroPivot =
-      isInitialSetup || standingChanged || majorChanged || termChanged || creditsChanged;
+      isInitialSetup ||
+      standingChanged ||
+      majorChanged ||
+      termChanged ||
+      creditsChanged ||
+      completedChanged;
 
     const changes: MacroPivotChange[] = [];
     if (majorChanged) changes.push({ field: 'major', from: user.major, to: newMajor });
@@ -283,6 +315,13 @@ export class CalendarService {
     if (termChanged) changes.push({ field: 'targetTerm', from: oldTerm, to: newTerm });
     if (creditsChanged)
       changes.push({ field: 'targetCredits', from: String(oldCredits), to: String(newCredits) });
+    if (completedChanged) {
+      changes.push({
+        field: 'majorRequirementsTaken',
+        from: prevTakenSorted.join(', ') || 'none',
+        to: nextTakenSorted.join(', ') || 'none',
+      });
+    }
     const hadPinnedCourses = existingEvents.some((e) => Boolean(e.pinned));
     const isMock = isUsingMockAgent();
 

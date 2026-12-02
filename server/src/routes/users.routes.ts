@@ -79,7 +79,6 @@ router.get(
         name: user.name,
         standing: user.standing,
         major: user.major,
-        minor: user.minor,
         intendedMajor: user.intended_major,
         geStatus: readGeStatus(user.ge_status),
         majorRequirementsTaken: JSON.parse(user.major_requirements_taken || '[]'),
@@ -153,7 +152,7 @@ router.put(
     if (!user) return;
 
     const userId = req.params.id;
-    const { name, standing, major, minor, intendedMajor, majorRequirementsTaken, preferences } =
+    const { name, standing, major, intendedMajor, majorRequirementsTaken, preferences } =
       req.body as UpdateUserProfile;
 
     const normalizedCourses =
@@ -163,29 +162,55 @@ router.put(
           )
         : undefined;
 
-    const coercedPrefs =
+    let coercedPrefs =
       preferences !== undefined ? coerceGePreferences(preferences, user.ge_status) : undefined;
+    if (normalizedCourses !== undefined && normalizedCourses.length > 0) {
+      const takenSet = new Set(normalizedCourses);
+      if (coercedPrefs && Array.isArray(coercedPrefs.lockedCourses)) {
+        coercedPrefs = {
+          ...coercedPrefs,
+          lockedCourses: coercedPrefs.lockedCourses.filter(
+            (c: string) => !takenSet.has(String(c).trim().toUpperCase())
+          ),
+        };
+      } else if (!coercedPrefs && user.preferences) {
+        try {
+          const existingPrefs = JSON.parse(user.preferences);
+          if (existingPrefs && Array.isArray(existingPrefs.lockedCourses)) {
+            const filteredLocks = existingPrefs.lockedCourses.filter(
+              (c: string) => !takenSet.has(String(c).trim().toUpperCase())
+            );
+            if (filteredLocks.length !== existingPrefs.lockedCourses.length) {
+              coercedPrefs = { ...existingPrefs, lockedCourses: filteredLocks };
+            }
+          }
+        } catch {
+          // Ignore malformed preferences JSON
+        }
+      }
+    }
     const validatedPreferences = coercedPrefs !== undefined ? JSON.stringify(coercedPrefs) : undefined;
-
-    const schedulePivot = PreferenceSyncService.applyChange(
-      userId,
-      user,
-      major,
-      standing,
-      coercedPrefs,
-      'PREFERENCES_FORM'
-    );
+    const prevUser = { ...user };
 
     userQueries.updateUserProfile(userId, {
       name,
       standing,
       major,
-      minor,
       intended_major: intendedMajor,
       major_requirements_taken:
         normalizedCourses !== undefined ? JSON.stringify(normalizedCourses) : undefined,
       preferences: validatedPreferences,
     });
+
+    const schedulePivot = PreferenceSyncService.applyChange(
+      userId,
+      prevUser,
+      major,
+      standing,
+      coercedPrefs,
+      'PREFERENCES_FORM',
+      normalizedCourses
+    );
 
     const updated = userQueries.findUserById(userId);
     res.status(200).json({
@@ -196,7 +221,6 @@ router.put(
         name: updated!.name,
         standing: updated!.standing,
         major: updated!.major,
-        minor: updated!.minor,
         intendedMajor: updated!.intended_major,
         geStatus: readGeStatus(updated!.ge_status),
         majorRequirementsTaken: JSON.parse(updated!.major_requirements_taken || '[]'),
@@ -223,7 +247,6 @@ router.get(
         name: user.name,
         standing: user.standing,
         major: user.major,
-        minor: user.minor,
         intendedMajor: user.intended_major,
       },
       geStatus: readGeStatus(user.ge_status),
@@ -259,7 +282,6 @@ router.post(
       name: profile.name ?? user.name,
       standing: profile.standing ?? user.standing,
       major: profile.major ?? user.major,
-      minor: profile.minor ?? user.minor,
       intended_major: profile.intendedMajor ?? user.intended_major,
       preferences: JSON.stringify(preferences),
       ge_status: body.geStatus ? JSON.stringify(body.geStatus) : (user.ge_status ?? undefined),
@@ -280,7 +302,6 @@ router.post(
         name: updated!.name,
         standing: updated!.standing,
         major: updated!.major,
-        minor: updated!.minor,
         preferences: JSON.parse(updated!.preferences || '{}'),
       },
     });

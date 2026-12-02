@@ -10,7 +10,7 @@ import { UserService } from '../services/userService';
 import { AuthService } from '../services/authService';
 import { useAuthStore } from '../store/authStore';
 import { withRouter, WithRouterProps } from '../utils/withRouter';
-import { CalendarEvent, UserProfile } from 'shared';
+import { CalendarEvent, UserPreferences, UserProfile } from 'shared';
 
 interface DashboardState {
   user: UserProfile | null;
@@ -103,17 +103,50 @@ export class DashboardPageComponent extends BaseComponent<WithRouterProps, Dashb
     });
   };
 
+  handlePreferencesUpdated = (preferences: UserPreferences): void => {
+    const currentUser = this.state.user ?? useAuthStore.getState().user;
+    if (!currentUser) return;
+    const updatedUser: UserProfile = {
+      ...currentUser,
+      preferences,
+    };
+    const currentToken = useAuthStore.getState().token;
+    if (currentToken) {
+      useAuthStore.getState().setAuth(currentToken, updatedUser);
+    }
+    this.safeSetState({ user: updatedUser });
+  };
+
   handleRefreshSchedule = async (): Promise<void> => {
     try {
-      const res = await apiClient.get<{
-        success: boolean;
-        data: { term: string; totalCredits: number; events: CalendarEvent[] };
-      }>('/api/calendar/preview');
-      this.safeSetState({
-        events: res.data.events,
-        term: res.data.term,
-        totalCredits: res.data.totalCredits,
-      });
+      const currentUser = this.state.user ?? useAuthStore.getState().user;
+      const [res, profile] = await Promise.all([
+        apiClient.get<{
+          success: boolean;
+          data: { term: string; totalCredits: number; events: CalendarEvent[] };
+        }>('/api/calendar/preview'),
+        currentUser?.userId
+          ? UserService.getProfile(currentUser.userId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (profile) {
+        const currentToken = useAuthStore.getState().token;
+        if (currentToken) {
+          useAuthStore.getState().setAuth(currentToken, profile);
+        }
+        this.safeSetState({
+          user: profile,
+          events: res.data.events,
+          term: res.data.term,
+          totalCredits: res.data.totalCredits,
+        });
+      } else {
+        this.safeSetState({
+          events: res.data.events,
+          term: res.data.term,
+          totalCredits: res.data.totalCredits,
+        });
+      }
     } catch {
       // Graceful fallback
     }
@@ -201,6 +234,7 @@ export class DashboardPageComponent extends BaseComponent<WithRouterProps, Dashb
               ref={this.agentWorkspaceRef}
               user={user}
               onScheduleUpdated={this.handleRefreshSchedule}
+              onPreferencesUpdated={this.handlePreferencesUpdated}
               onCalendarUpdate={this.handleCalendarUpdate}
             />
           </div>

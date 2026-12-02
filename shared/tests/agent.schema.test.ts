@@ -178,5 +178,54 @@ describe('Agent Zod Schema Contract Test Suite', () => {
       expect(parsed.success).toBe(true);
       expect(parsed.message).toContain('cleared');
     });
+
+    it('validates majorRequirementsTaken pivot change and updatedPreferences snapshots', () => {
+      const chatRes = AgentChatResponseSchema.parse({
+        success: true,
+        data: {
+          userMessage: {
+            messageId: 'u-2',
+            userId: 'usr-1',
+            sender: 'USER',
+            content: 'I want to take CSE 107 too',
+            createdAt: '2026-12-02T12:00:00Z',
+          },
+          agentMessage: {
+            messageId: 'a-2',
+            userId: 'usr-1',
+            sender: 'AGENT',
+            content: 'Locked CSE 107.',
+            createdAt: '2026-12-02T12:00:01Z',
+          },
+          schedulePivot: {
+            isMacroPivot: true,
+            isInitialSetup: false,
+            changes: [{ field: 'majorRequirementsTaken', from: 'CSE 12', to: 'CSE 12, CSE 30' }],
+            clearedPinnedCourses: false,
+            requiresAgentRegeneration: true,
+          },
+          updatedPreferences: {
+            targetTerm: 'Winter 2027',
+            targetCredits: 15,
+            lockedCourses: ['CSE 101', 'CSE 107'],
+          },
+        },
+      });
+      expect(chatRes.data.schedulePivot?.changes[0].field).toBe('majorRequirementsTaken');
+      expect(chatRes.data.updatedPreferences?.lockedCourses).toEqual(['CSE 101', 'CSE 107']);
+
+      const clearRes = ClearChatResponseSchema.parse({
+        success: true,
+        data: {
+          message: 'Cleared',
+          updatedPreferences: {
+            lockedCourses: ['CSE 101'],
+            sessionExcludedCourses: [],
+          },
+        },
+        message: 'Cleared',
+      });
+      expect(clearRes.data?.updatedPreferences?.sessionExcludedCourses).toEqual([]);
+    });
   });
 });

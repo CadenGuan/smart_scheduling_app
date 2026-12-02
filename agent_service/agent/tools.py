@@ -288,7 +288,7 @@ def set_tool_context(
 
 @tool
 def inspect_student_profile(query: str = "") -> str:
-    """Inspects the student's active profile, including major, minor, standing, and target quarterly credits."""
+    """Inspects the student's active profile, including major, standing, and target quarterly credits."""
     student = _active_context.get("student", {})
     prefs = _active_context.get("preferences", {})
     return json.dumps(
@@ -296,7 +296,6 @@ def inspect_student_profile(query: str = "") -> str:
             "name": student.get("name", "UCSC Student"),
             "major": student.get("major", "Computer Science B.S."),
             "standing": student.get("standing", "Junior"),
-            "minor": student.get("minor", None),
             "targetCredits": prefs.get("targetCredits", 15),
             "currentTerm": "Winter 2027",
             "academicYear": "2026-2027",
@@ -355,9 +354,20 @@ def explain_course_rationale(course_code: str = "") -> str:
 @tool
 def find_prerequisite_path(target_course: str) -> str:
     """Finds the shortest prerequisite chain to unlock an advanced UCSC Computer Science course using the prerequisite DAG solver."""
+    from .catalog_dao import get_offered_course_codes
+
     prefs = _active_context.get("preferences", {})
     completed = prefs.get("majorRequirementsTaken", [])
-    chain = get_prerequisite_chain(target_course, completed)
+    chain = dict(get_prerequisite_chain(target_course, completed))
+    offered = get_offered_course_codes()
+    if offered:
+        norm_target = " ".join(target_course.strip().upper().split())
+        chain["targetOfferedInCatalog"] = norm_target in offered
+        raw_path = chain.get("missingPrerequisites") or chain.get("path") or []
+        if isinstance(raw_path, list):
+            chain["unofferedCoursesInPath"] = [
+                c for c in raw_path if " ".join(str(c).strip().upper().split()) not in offered
+            ]
     return json.dumps(chain)
 
 
@@ -371,9 +381,20 @@ def assess_drop_impact(course_code: str) -> str:
 @tool
 def audit_degree_progress_tool(query: str = "") -> str:
     """Audits completed courses against core UCSC CS major requirements, returning progress percentage and unblocked courses."""
+    from .catalog_dao import get_offered_course_codes
+
     prefs = _active_context.get("preferences", {})
     completed = prefs.get("majorRequirementsTaken", [])
-    audit = audit_degree_progress(completed)
+    audit = dict(audit_degree_progress(completed))
+    offered = get_offered_course_codes()
+    if offered and isinstance(audit.get("readyToEnroll"), list):
+        ready = list(audit["readyToEnroll"])
+        audit["readyToEnroll"] = [
+            c for c in ready if " ".join(str(c).strip().upper().split()) in offered
+        ]
+        unoffered = [c for c in ready if " ".join(str(c).strip().upper().split()) not in offered]
+        if unoffered:
+            audit["unofferedInActiveCatalog"] = unoffered
     return json.dumps(audit)
 
 
@@ -541,7 +562,8 @@ def update_preferences(
     """
     Persists scheduling preferences, mandatory `locked_courses`, temporary `session_excluded_courses`,
     and permanent `excluded_courses` in the student's profile.
-    - "I want to take A": pass `add_locked_courses=["A"]`.
+    - "I want to take A" / "I want to take A too" / "Generate a schedule with A": pass `add_locked_courses=["A"]`.
+      NEVER pass `locked_courses=[...]` when adding a course, or you will erase previously pinned courses.
     - "Replace A with B": pass `add_session_excluded_courses=["A"], add_locked_courses=["B"]`.
     - "Replace A with another course" / "Remove A": pass `add_session_excluded_courses=["A"]`.
     - "I never want to take A": pass `add_excluded_courses=["A"]`.
@@ -754,6 +776,7 @@ def query_degree_requirements(query: str, major: str = "", concentration: str = 
     """
     Queries official university degree requirements, concentrations, and major policies using vector search.
     """
+    from .catalog_dao import get_offered_course_codes
     from .chroma_rag import query_degree_chunks
 
     student = (
@@ -769,6 +792,7 @@ def query_degree_requirements(query: str, major: str = "", concentration: str = 
         return "No specific degree requirements found in the knowledge base matching your query."
 
     formatted = []
+    mentioned_codes: List[str] = []
     for r in results:
         meta = r.get("metadata", {})
         heading = meta.get("section_heading", "Requirements")
@@ -776,27 +800,37 @@ def query_degree_requirements(query: str, major: str = "", concentration: str = 
         conc = meta.get("concentration", "General")
         doc = r.get("document", "")
         formatted.append(f"### {deg} ({conc}) - {heading}\n{doc}")
-    return "\n\n".join(formatted)
+        for m in re.finditer(r"\b([A-Z]{2,5})\s*(\d+[A-Z]*)\b", str(doc).upper()):
+            code = f"{m.group(1)} {m.group(2)}"
+            if code not in mentioned_codes:
+                mentioned_codes.append(code)
+
+    text_out = "\n\n".join(formatted)
+    offered = get_offered_course_codes()
+    if offered:
+        unoffered = [c for c in mentioned_codes if c not in offered]
+        if unoffered:
+            text_out += (
+                "\n\n[Catalog Note: Recommend ONLY courses verified in `academic_catalog.db`. "
+                f"Not offered in active catalog DB: {', '.join(unoffered[:15])}]"
+            )
+    return text_out
 
 
 @tool
 def search_course_catalog(
     query: str = "", term: str = "Winter 2027", department: str = "", ge_type: str = ""
 ) -> str:
-    """Searches the official UCSC course catalog by query keyword, term, department code, or GE requirement category."""
-    clean_term = (term or "Winter 2027").strip().lower()
-    if not clean_term or "winter" in clean_term:
-        from .catalog_dao import search_courses_in_catalog
+    """Searches the official UCSC course catalog DB (`academic_catalog.db`) by query keyword, department code, or GE category."""
+    from .catalog_dao import search_courses_in_catalog
 
+    # Whenever academic_catalog.db is populated, query it exclusively for all terms
+    # so unoffered courses from static mock JSON are never suggested.
+    if search_courses_in_catalog(limit=1):
         db_matches = search_courses_in_catalog(
             query=query, department=department, ge_type=ge_type, term=term or "Winter 2027"
         )
-        if db_matches:
-            return json.dumps(db_matches)
-        # If Winter 2027 catalog DB is populated and a specific filter/query matched nothing,
-        # return [] rather than stale mock courses that fail create_class_event.
-        if search_courses_in_catalog(limit=1):
-            return json.dumps([])
+        return json.dumps(db_matches)
     matches = find_courses(query=query, term=term, department=department, ge_type=ge_type)
     return json.dumps(matches)
 

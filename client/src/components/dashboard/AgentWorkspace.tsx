@@ -1,12 +1,13 @@
 import React from 'react';
 import { BaseComponent } from '../base/BaseComponent';
-import { UserProfile, AgentMessage, CalendarEvent, SchedulePivot } from 'shared';
+import { UserProfile, UserPreferences, AgentMessage, CalendarEvent, SchedulePivot } from 'shared';
 import { AgentService } from '../../services/agentService';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AgentWorkspaceProps {
   user: UserProfile | null;
   onScheduleUpdated?: () => void;
+  onPreferencesUpdated?: (preferences: UserPreferences) => void;
   onCalendarUpdate?: (preview: {
     term: string;
     totalCredits: number;
@@ -19,6 +20,7 @@ const PIVOT_FIELD_LABELS: Record<string, string> = {
   standing: 'standing',
   targetTerm: 'term',
   targetCredits: 'target credits',
+  majorRequirementsTaken: 'completed courses',
 };
 
 /** Prompt sent on the user's behalf after a preference change clears their schedule. */
@@ -161,6 +163,10 @@ export class AgentWorkspace extends BaseComponent<AgentWorkspaceProps, AgentWork
         };
       });
 
+      if (result.updatedPreferences) {
+        this.props.onPreferencesUpdated?.(result.updatedPreferences);
+      }
+
       if (result.preview) {
         this.props.onCalendarUpdate?.(result.preview);
       } else if (result.agentMessage.toolCalls && result.agentMessage.toolCalls.length > 0) {
@@ -197,7 +203,10 @@ export class AgentWorkspace extends BaseComponent<AgentWorkspaceProps, AgentWork
     }
 
     try {
-      await AgentService.clearMessages();
+      const clearRes = await AgentService.clearMessages();
+      if (clearRes && typeof clearRes === 'object' && clearRes.updatedPreferences) {
+        this.props.onPreferencesUpdated?.(clearRes.updatedPreferences);
+      }
       this.safeSetState({ messages: [], isClearConfirming: false, error: null });
     } catch {
       this.safeSetState({ error: 'Failed to clear chat history' });

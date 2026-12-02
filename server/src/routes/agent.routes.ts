@@ -16,6 +16,17 @@ import { syncUserCalendarFromSchedule } from '../services/scheduleConstraint.ser
 
 const router = Router();
 
+function readUserPreferences(userId: string): any | undefined {
+  const userRow = userQueries.findUserById(userId);
+  if (!userRow?.preferences) return undefined;
+  try {
+    const parsed = JSON.parse(userRow.preferences);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // POST /api/agent/chat
 router.post(
   '/chat',
@@ -262,6 +273,7 @@ router.post(
         proposedCourses: agentResult.proposedCourses,
         preview,
         schedulePivot,
+        updatedPreferences: readUserPreferences(userId),
         // The agent changed term/credits but didn't propose replacement courses this turn
         requiresAgentRegeneration: Boolean(
           schedulePivot?.requiresAgentRegeneration && !agentResult.proposedCourses?.length
@@ -326,6 +338,7 @@ router.delete(
       success: true,
       data: {
         message: 'Conversation history cleared successfully.',
+        updatedPreferences: readUserPreferences(userId),
       },
       message: 'Conversation history cleared successfully.',
     });
