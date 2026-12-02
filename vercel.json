@@ -1,0 +1,33 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "client": {
+      "root": "client",
+      "framework": "vite",
+      "buildCommand": "cd .. && npm run build --workspace=shared && npm run build --workspace=client",
+      "outputDirectory": "dist",
+      "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+    },
+    "server": {
+      "root": "server",
+      "framework": "express",
+      "buildCommand": "cd .. && npm run build --workspace=shared",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "agent_service",
+          "format": "url",
+          "env": "DJANGO_AGENT_URL"
+        }
+      ]
+    },
+    "agent_service": {
+      "root": "agent_service",
+      "framework": "django"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "server" } },
+    { "source": "/(.*)", "destination": { "service": "client" } }
+  ]
+}
