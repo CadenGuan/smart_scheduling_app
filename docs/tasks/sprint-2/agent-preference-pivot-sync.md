@@ -2,6 +2,8 @@
 id: agent-preference-pivot-sync
 title: Sync preference changes between Edit Preferences and the agent
 sprint: 2
+story: "As an interactor with the agent, I want coherent answers."
+assignee: srhsenth
 estimate_hours: 6
 pr: https://github.com/CadenGuan/smart_scheduling_app/pull/5
 ---
